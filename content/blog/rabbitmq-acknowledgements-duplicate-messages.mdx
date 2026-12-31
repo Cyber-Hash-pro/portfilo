@@ -1,0 +1,185 @@
+---
+title: RabbitMQ Acknowledgements and Duplicate Messages in Node.js
+slug: rabbitmq-acknowledgements-duplicate-messages
+description: What RabbitMQ really guarantees, when messages are lost or repeated, and how to write a Node.js consumer with acknowledgements, prefetch and deduplication.
+publishedAt: '2026-12-27'
+author: Nilesh Patil
+category: System Design
+tags:
+- RabbitMQ
+- Node.js
+- Reliability
+- Microservices
+coverImage: /images/blog/blog-rabbitmq-v2.webp
+coverAlt: Paper envelopes on a mail rail with acknowledgement and return stamps
+featured: false
+draft: false
+---
+Putting a message broker between two services gives you a useful property: one side can be offline without stopping the other. It also introduces a question that direct calls never raise. How does the broker know a message was handled?
+
+The answer is the acknowledgement, and most lost or duplicated messages come from sending it at the wrong time.
+
+## A durable queue is not enough
+
+Here is a typical publisher using `amqplib`.
+
+```js
+await channel.assertQueue('user_created', { durable: true })
+channel.sendToQueue('user_created', Buffer.from(JSON.stringify(user)))
+```
+
+It looks safe because the queue is durable. However, `durable` describes the queue, not its messages. After a broker restart the queue definition returns, but a message that was not marked persistent may not.
+
+Messages need their own setting.
+
+```js
+channel.sendToQueue('user_created', Buffer.from(JSON.stringify(event)), {
+  persistent: true,
+  messageId: event.id,
+  contentType: 'application/json',
+})
+```
+
+There is one more gap. `sendToQueue` writes to a local buffer and returns immediately, so it does not tell you the broker accepted anything. Publisher confirms do.
+
+```js
+const channel = await connection.createConfirmChannel()
+await channel.assertQueue('user_created', { durable: true })
+
+channel.sendToQueue('user_created', payload, { persistent: true, messageId: event.id })
+await channel.waitForConfirms()
+```
+
+## Acknowledge after the work
+
+With manual acknowledgements, RabbitMQ keeps a message until the consumer confirms it. If the connection closes first, the message returns to the queue.
+
+```js
+await channel.consume('user_created', async (message) => {
+  if (!message) return
+  const user = JSON.parse(message.content.toString())
+  await sendWelcomeEmail(user)
+  channel.ack(message)
+})
+```
+
+<Flow steps="Publish | Store in queue | Deliver | Do the work | Acknowledge" caption="A crash before the last step returns the message to the queue." />
+
+The order of the last two steps decides the outcome of a crash.
+
+| When you acknowledge | If the consumer crashes | Guarantee |
+| --- | --- | --- |
+| Before the work | The message is gone | At most once |
+| After the work | The message is delivered again | At least once |
+
+For almost anything a user cares about, at least once is the right choice. The price is that some messages will arrive twice.
+
+## What happens when the handler throws
+
+The consumer above has a flaw. If `sendWelcomeEmail` fails, the promise rejects and nothing is acknowledged or rejected. The message stays assigned to this consumer until its channel closes. In recent Node.js versions, an unhandled rejection also ends the process by default.
+
+Handle failure explicitly.
+
+```js
+await channel.consume('user_created', async (message) => {
+  if (!message) return
+  try {
+    await handle(JSON.parse(message.content.toString()))
+    channel.ack(message)
+  } catch (error) {
+    logger.error({ error, messageId: message.properties.messageId })
+    channel.nack(message, false, false)
+  }
+})
+```
+
+The final `false` tells RabbitMQ not to requeue. Passing `true` would put the message straight back, and a message that always fails would loop as fast as the consumer can read it.
+
+Rejected messages should go somewhere visible. A dead-letter exchange collects them.
+
+```js
+await channel.assertExchange('dead', 'direct', { durable: true })
+await channel.assertQueue('user_created.failed', { durable: true })
+await channel.bindQueue('user_created.failed', 'dead', 'user_created')
+
+await channel.assertQueue('user_created', {
+  durable: true,
+  arguments: { 'x-dead-letter-exchange': 'dead' },
+})
+```
+
+By default a dead-lettered message keeps its original routing key, which is why the binding uses `user_created`.
+
+<Callout title="Queue arguments cannot be changed in place">
+Declaring an existing queue with different arguments closes the channel with a `PRECONDITION_FAILED` error. To add dead-lettering to a live queue, use a policy or move to a new queue.
+</Callout>
+
+## Limit how much a consumer holds
+
+Without a limit, RabbitMQ can push a large backlog to one consumer. Memory grows, and other consumers sit idle.
+
+```js
+await channel.prefetch(10)
+```
+
+This allows ten unacknowledged messages per consumer. Start low for slow work, and raise it when handlers are fast.
+
+## Make the consumer safe to repeat
+
+Because a message can arrive twice, the consumer must recognize one it has already processed. Record the message ID in the same transaction as its effect.
+
+```sql
+CREATE TABLE processed_message (
+  consumer     text        NOT NULL,
+  message_id   text        NOT NULL,
+  processed_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (consumer, message_id)
+);
+```
+
+```js
+async function handleOnce(consumer, messageId, apply) {
+  await db.transaction(async (tx) => {
+    const result = await tx.query(
+      `INSERT INTO processed_message (consumer, message_id)
+       VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [consumer, messageId],
+    )
+    if (result.rowCount === 0) return
+    await apply(tx)
+  })
+}
+```
+
+If the message is a repeat, the insert changes nothing and the work is skipped. If the work fails, the transaction rolls back and the ID is forgotten, so a later delivery can try again.
+
+The `consumer` column matters because several services may handle the same event. Each needs its own record.
+
+This works when the effect is a database write. It does not cover sending an email, because an email cannot be rolled back. In that case choose the failure you prefer, or use a provider that accepts an idempotency key.
+
+## The publisher has a gap too
+
+A service often saves a record and then publishes an event. If it crashes in between, the record exists and nobody is told.
+
+The usual answer is an outbox. Write the event to a table in the same transaction as the record, and let a separate process publish from that table. The publisher may send an event twice after a crash, which is another reason consumers should tolerate repeats.
+
+An outbox is extra machinery. For a welcome email, a rare missed message may be acceptable. For an order, it usually is not.
+
+## Common mistakes
+
+- **Using `noAck: true` to silence errors.** RabbitMQ then treats delivery as success, and a crash loses messages.
+- **Expecting strict order.** Redeliveries and multiple consumers can both change it. Include a version or timestamp when order matters.
+- **Creating a message ID in the consumer.** The ID must come from the publisher, or a repeat looks new.
+
+## Conclusion
+
+RabbitMQ can keep a message until you confirm it. It cannot know whether your work finished before the crash. Persist messages, confirm publishing, acknowledge last, limit prefetch, and record what you have processed. Together those give you a system where a restart is routine.
+
+If your work is a list of jobs and not a stream of events, compare this with [background jobs in BullMQ](/blog/reliable-background-jobs-bullmq/).
+
+## References
+
+- [RabbitMQ: Consumer acknowledgements and publisher confirms](https://www.rabbitmq.com/docs/confirms)
+- [RabbitMQ: Reliability guide](https://www.rabbitmq.com/docs/reliability)
+- [RabbitMQ: Dead letter exchanges](https://www.rabbitmq.com/docs/dlx)
+- [amqplib: Channel API reference](https://amqp-node.github.io/amqplib/channel_api.html)

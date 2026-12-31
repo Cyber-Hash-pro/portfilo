@@ -1,0 +1,178 @@
+---
+title: Mino
+slug: mino
+order: 3
+tagline: A marketplace in seven services, with an AI shopping assistant
+summary: An e-commerce marketplace with separate services for catalog, cart, orders and sellers, connected by events and joined by an assistant that helps people shop.
+metaDescription: Mino is an e-commerce marketplace built as seven Node.js services with RabbitMQ events, Socket.IO order tracking and a LangChain assistant. By Nilesh Patil.
+categories:
+- E-commerce
+- AI Engineering
+- Full-Stack
+industry: Retail and e-commerce
+role: Sole developer
+period: Independent project
+contribution: Service boundaries, event workflows, the AI assistant and the storefront.
+capabilities:
+- Seven services with separate responsibilities
+- An AI shopping assistant
+- Live order tracking
+- Roles for buyers and sellers
+technologies:
+- React
+- JavaScript
+- Node.js
+- Express
+- MongoDB
+- Redis
+- RabbitMQ
+- Socket.IO
+- LangChain
+- Google Gemini
+- Docker
+- OAuth 2.0
+- JWT
+- RBAC
+cover: /images/projects/mino-ui.webp
+coverAlt: ShopMino storefront with a purple gradient hero, product cards and shopping navigation
+accent: '#C96A45'
+featured: true
+relatedArticles:
+- idempotent-checkout-apis
+- rabbitmq-acknowledgements-duplicate-messages
+architecture:
+  nodes:
+  - id: store
+    layer: interface
+    label: Storefront
+    detail: React shopping experience
+  - id: seller
+    layer: interface
+    label: Seller screens
+    detail: Catalog and orders
+  - id: auth
+    layer: services
+    label: Auth
+    detail: JWT and roles
+  - id: product
+    layer: services
+    label: Product
+    detail: Catalog
+  - id: cart
+    layer: services
+    label: Cart
+    detail: Active baskets
+  - id: order
+    layer: services
+    label: Order
+    detail: Order lifecycle
+  - id: buddy
+    layer: services
+    label: AI Buddy
+    detail: LangChain and Gemini
+  - id: dashboard
+    layer: services
+    label: Seller dashboard
+    detail: Seller-facing data
+  - id: notify
+    layer: services
+    label: Notifications
+    detail: Order updates
+  - id: mongo
+    layer: data
+    label: MongoDB
+    detail: Service data
+  - id: redis
+    layer: data
+    label: Redis
+    detail: Fast lookups
+  - id: rabbit
+    layer: infrastructure
+    label: RabbitMQ
+    detail: Events between services
+  edges:
+  - from: store
+    to: auth
+    via: HTTP
+  - from: store
+    to: product
+    via: HTTP
+  - from: store
+    to: cart
+    via: HTTP
+  - from: store
+    to: order
+    via: HTTP and Socket.IO tracking
+  - from: store
+    to: buddy
+    via: Chat
+  - from: seller
+    to: dashboard
+    via: HTTP
+  - from: order
+    to: rabbit
+    via: Publishes order events
+  - from: rabbit
+    to: notify
+    via: Delivers events
+  - from: rabbit
+    to: dashboard
+    via: Delivers events
+  - from: product
+    to: mongo
+    via: Reads and writes
+  - from: order
+    to: mongo
+    via: Reads and writes
+  - from: auth
+    to: redis
+    via: Fast lookups
+sourceUrl: https://github.com/Cyber-Hash-pro/Enterprise-Microservices-Platform
+coverIsConceptual: true
+coverCaption: Generated UI preview based on the project frontend; sample content is illustrative.
+---
+## The problem
+
+A marketplace is several products in one. Buyers browse and pay. Sellers manage stock and watch orders. Both need to hear when something changes. In a single application, a change for one group risks breaking the other.
+
+Mino separates those concerns, and adds an assistant for shoppers who can describe what they need more easily than they can filter for it.
+
+## My contribution
+
+I designed and built Mino independently. That includes the seven services, the event workflows between them, the assistant, and live order tracking.
+
+## Architecture
+
+The seven services are authentication, product, cart, order, AI Buddy, seller dashboard and notifications. RabbitMQ carries events between them, and each one runs in Docker.
+
+<Architecture />
+
+## Engineering challenges
+
+### One order, several consequences
+
+Placing an order concerns the seller dashboard and the notification service as well as the order service. The order service publishes an event and the others react, so it does not need to know who is listening.
+
+### Showing progress as it happens
+
+Order status is pushed over Socket.IO. A buyer watching the page sees the change without refreshing.
+
+## Technical decisions
+
+**Events for side effects.** The buyer waits only for the order to be accepted. Notifications and dashboard updates follow through RabbitMQ.
+
+**The assistant is a separate service.** Model calls are slow and variable. Isolating them keeps catalog browsing fast whatever the model is doing.
+
+**Roles in the token, checks in the service.** JWT identifies the user, and role checks decide what buyers and sellers can do.
+
+## What it delivers
+
+- Catalog, cart and order flows for buyers
+- A dashboard for sellers
+- Conversational product help through LangChain and Gemini
+- Live order status
+
+## Results
+
+- Supported more than 1,000 concurrent users with 99.9% uptime
+- Improved API response speed by 60% and seller efficiency by 30%

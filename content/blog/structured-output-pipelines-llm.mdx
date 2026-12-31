@@ -1,0 +1,181 @@
+---
+title: Building Structured Output Pipelines for LLM Applications
+slug: structured-output-pipelines-llm
+description: Turn unpredictable model text into data your application can trust, using schemas, validation, one bounded repair attempt and explicit fallbacks.
+publishedAt: '2026-12-27'
+author: Nilesh Patil
+category: AI Engineering
+tags:
+- LLM Agents
+- TypeScript
+- Zod
+- Reliability
+coverImage: /images/blog/blog-structured-output-v2.webp
+coverAlt: A typesetting frame arranging structured fields from loose paper forms
+featured: false
+draft: false
+---
+A language model writes text. Your application needs data. Between the two sits a step that many projects treat as a one-line call to `JSON.parse`.
+
+That line works in a demo. It fails when the model adds a friendly sentence before the JSON, invents a category, or returns a number as a word. This guide replaces it with a small pipeline that handles those cases on purpose.
+
+## Three different kinds of correct
+
+It helps to be precise about what can go wrong.
+
+1. **Syntax.** The output is not valid JSON.
+2. **Shape.** The JSON is valid, but a field is missing or has the wrong type.
+3. **Meaning.** The shape is right, but the content is wrong or makes no sense.
+
+Provider features have largely solved the first problem and much of the second. The third is always yours.
+
+## Start with a schema
+
+Suppose uploaded songs should be labelled with a mood so listeners can find them.
+
+```ts
+import { z } from 'zod'
+
+export const TrackMood = z.object({
+  mood: z.enum(['happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'neutral']),
+  energy: z.enum(['low', 'medium', 'high']),
+  reason: z.string().max(200),
+})
+
+export type TrackMood = z.infer<typeof TrackMood>
+```
+
+Use an enum wherever the application depends on the value. If `mood` were a plain string, the model might answer “melancholic”. That is a reasonable description and a useless database filter.
+
+A single schema can provide the TypeScript type, the runtime check and the instructions for the model.
+
+## Ask the provider to enforce it
+
+Several providers accept a JSON Schema and constrain generation to match it. With Gemini, that looks like this.
+
+```ts
+import { GoogleGenAI } from '@google/genai'
+
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
+
+async function requestMood(audioBase64: string, extra = '') {
+  const response = await ai.models.generateContent({
+    model: 'gemini-2.5-flash',
+    contents: [
+      { text: `Classify the overall mood of this track. ${extra}` },
+      { inlineData: { mimeType: 'audio/mp3', data: audioBase64 } },
+    ],
+    config: {
+      responseMimeType: 'application/json',
+      responseJsonSchema: z.toJSONSchema(TrackMood),
+    },
+  })
+  return response.text ?? ''
+}
+```
+
+This is a better starting point than writing “respond only in JSON” in a prompt and removing Markdown fences afterwards.
+
+Validation is still needed. Providers support only part of JSON Schema, a response can be cut off at the token limit, and safety filters can return nothing.
+
+## Validate without throwing
+
+```ts
+type Parsed<T> = { ok: true; data: T } | { ok: false; error: string }
+
+export function parseWith<S extends z.ZodType>(schema: S, text: string): Parsed<z.infer<S>> {
+  let json: unknown
+  try {
+    json = JSON.parse(text)
+  } catch {
+    return { ok: false, error: 'The response was not valid JSON.' }
+  }
+  const result = schema.safeParse(json)
+  return result.success
+    ? { ok: true, data: result.data }
+    : { ok: false, error: z.prettifyError(result.error) }
+}
+```
+
+Returning a result makes failure an ordinary value. The caller has to decide what to do with it, which is the point.
+
+## Repair once
+
+When validation fails, the error message is useful feedback. Send it back and ask again, once.
+
+```ts
+export async function classifyTrack(audio: string): Promise<TrackMood | null> {
+  const first = parseWith(TrackMood, await requestMood(audio))
+  if (first.ok) return first.data
+
+  const second = parseWith(
+    TrackMood,
+    await requestMood(audio, `Your previous answer was rejected: ${first.error}`),
+  )
+  return second.ok ? second.data : null
+}
+```
+
+<Flow steps="Request with schema | Parse | Validate | Repair once | Accept or fall back" caption="There is one route to accepted data, and it always passes through validation." />
+
+One attempt is a deliberate limit. If a model fails twice with specific feedback, the cause is usually the schema, the prompt or the input. More attempts add cost and delay without changing that.
+
+<Callout title="Separate transport errors from content errors">
+A timeout or rate limit should be retried with a delay and the same request. A validation failure should be retried immediately with new information. Mixing them produces loops that are hard to understand.
+</Callout>
+
+## Decide what failure looks like
+
+Returning `null` pushes a question to the product, which is where it belongs. What should happen when classification does not work?
+
+- **Ask a person.** Let the artist choose the mood. This is the best answer when someone is present.
+- **Save as unclassified.** The upload succeeds, and the label can be added later.
+- **Reject.** This is right only if the data is useless without the field.
+
+Avoid defaulting to a plausible value. If every failure becomes `neutral`, your data looks healthy while the feature is broken.
+
+In [TunePal](/projects/tunepal/), artists can choose a mood by hand and skip classification. That option also works as a fallback when the model is unavailable.
+
+## Check meaning with code
+
+A schema cannot know that a total should equal the sum of its lines, or that a date should not be in the future. Write those rules in ordinary code.
+
+```ts
+const Invoice = z
+  .object({
+    lines: z.array(z.object({ amount: z.number() })).min(1),
+    total: z.number(),
+  })
+  .refine(
+    ({ lines, total }) => Math.abs(lines.reduce((sum, l) => sum + l.amount, 0) - total) < 0.01,
+    { message: 'The total does not match the sum of the lines.', path: ['total'] },
+  )
+```
+
+A better option, where possible, is not to ask for the value. If you have the lines, calculate the total yourself.
+
+The same applies to references. If a model returns a product ID, look it up before using it. A well-formed ID can still belong to nothing.
+
+## Watch the right numbers
+
+Record three counts: accepted on the first attempt, accepted after repair, and rejected. A change in the first is an early signal that a prompt, a model version or your input has shifted.
+
+Keep a small set of real examples with known answers, and run it whenever the prompt or model changes. Twenty examples are far better than none.
+
+## Common mistakes
+
+- **Very large schemas.** Deeply nested objects lower quality. Split the task into smaller requests.
+- **No way to say “unknown”.** If a field is required and the source lacks it, the model will invent something. Allow `null`.
+- **Trusting stated confidence.** A field named `confidence` is generated text like any other. Do not treat it as a probability without measuring it.
+
+## Conclusion
+
+Structured output is an input validation problem with an unusual client. Define the shape, let the provider help, validate everything, repair once and choose the fallback deliberately. The model remains unpredictable, and the rest of your system does not have to be.
+
+For the next step, where output triggers real actions, read [passing user identity to LLM tools](/blog/passing-user-identity-to-llm-tools/).
+
+## References
+
+- [Gemini API: Structured output](https://ai.google.dev/gemini-api/docs/structured-output)
+- [Zod: JSON Schema](https://zod.dev/json-schema)
+- [Zod: Formatting errors](https://zod.dev/error-formatting)

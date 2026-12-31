@@ -1,0 +1,14 @@
+{
+  "id": "company-name",
+  "company": "Company Name",
+  "companyUrl": "https://example.com",
+  "role": "Software Engineer",
+  "employmentType": "Full-time",
+  "location": "City, Country",
+  "start": "2027-01",
+  "end": null,
+  "summary": "Two sentences on the product, the team and what you own.",
+  "achievements": ["Built something specific, with a result you can explain."],
+  "technologies": ["TypeScript"],
+  "projects": []
+}

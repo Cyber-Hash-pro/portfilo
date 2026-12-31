@@ -1,0 +1,50 @@
+---
+title: Discord AI Bot
+slug: discord-bot
+order: 21
+tagline: Gemini responses inside Discord, powered by a Node.js backend
+summary: A backend-focused Discord bot connecting server messages to Gemini, with bot-loop prevention and a small Express and EJS information page.
+metaDescription: A backend-focused Discord bot connecting server messages to Gemini, with bot-loop prevention and a small Express and EJS information page.
+categories:
+- Frontend
+projectType: experiment
+industry: Software platforms
+role: Independent developer
+period: Independent project
+contribution: Discord message event handling
+capabilities:
+- Discord message event handling
+- Gemini response integration
+- Express and EJS information page
+technologies:
+- JavaScript
+- Node.js
+- Express
+- discord.js
+- Google Gemini
+- EJS
+cover: /images/projects/discord-bot-art.webp
+coverAlt: Discord AI Bot project preview
+accent: '#8FA6BC'
+featured: false
+coverIsConceptual: true
+architecture:
+  nodes: []
+  edges: []
+sourceUrl: https://github.com/Cyber-Hash-pro/Discord-Bot
+---
+## What it does
+
+This bot receives Discord messages, sends a user’s prompt to Gemini and returns a text response to the channel.
+
+## My contribution
+
+I built the message-handling backend and model integration. Messages from bots are ignored to prevent response loops. The project also has a small Express and EJS information page with an invitation link.
+
+## Application flow
+
+Discord’s messageCreate event starts the request. The backend filters the message, requests an AI response and replies to the user through discord.js.
+
+## Scope
+
+The main work is backend integration. The cover is conceptual artwork representing message flow, rather than a separate product dashboard.

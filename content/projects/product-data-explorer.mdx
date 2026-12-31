@@ -1,0 +1,140 @@
+---
+title: Product Data Explorer
+slug: product-data-explorer
+order: 20
+tagline: Paste a product link, get structured and searchable data
+summary: A full-stack tool that extracts product details from web pages, stores them without duplicates, and makes them easy to search, filter and compare.
+metaDescription: A NestJS, Next.js and PostgreSQL tool that turns product pages into clean, searchable records using layered extraction and upserts. Built by Nilesh Patil.
+categories:
+- Full-Stack
+- Automation
+- Open Source
+industry: Retail data
+role: Sole developer
+period: January 2026
+startedAt: 2026-01-05
+contribution: Extraction pipeline, REST API, data model and the interface.
+capabilities:
+- Structured extraction from product pages
+- Search, price filters, sorting and pagination
+- Collection statistics
+- Tests and builds in CI
+technologies:
+- Next.js
+- React
+- NestJS
+- Node.js
+- TypeScript
+- PostgreSQL
+- Prisma
+- Tailwind CSS
+- GitHub Actions
+cover: /images/projects/product-explorer-cover-v2.webp
+coverAlt: Product Explorer with URL extraction, a populated book collection and price filters
+accent: '#C98A5B'
+featured: false
+sourceUrl: https://github.com/Cyber-Hash-pro/Product-Data-Explorer
+relatedArticles:
+- idempotent-checkout-apis
+- structured-output-pipelines-llm
+architecture:
+  nodes:
+  - id: web
+    layer: interface
+    label: Next.js app
+    detail: Search
+    filters and details: null
+  - id: products
+    layer: services
+    label: Product module
+    detail: Queries and statistics
+  - id: scrape
+    layer: services
+    label: Scrape module
+    detail: Fetch and extract
+  - id: postgres
+    layer: data
+    label: PostgreSQL
+    detail: Products and details via Prisma
+  - id: site
+    layer: infrastructure
+    label: Product pages
+    detail: Public HTML
+  - id: ci
+    layer: infrastructure
+    label: GitHub Actions
+    detail: Tests and builds
+  edges:
+  - from: web
+    to: products
+    via: REST
+  - from: web
+    to: scrape
+    via: REST
+  - from: scrape
+    to: site
+    via: HTTP fetch
+  - from: scrape
+    to: products
+    via: Saves the result
+  - from: products
+    to: postgres
+    via: Prisma
+  - from: ci
+    to: web
+    via: Tests and builds
+  - from: ci
+    to: products
+    via: Tests and builds
+projectType: experiment
+liveUrl: https://product-data-explorer-ochre.vercel.app
+coverIsConceptual: true
+coverCaption: Original illustrative preview of URL extraction, search and product browsing.
+---
+
+## The problem
+
+Product pages are written for people. The title, price and author are all visible, but their position in the markup varies from page to page. Copying them by hand is slow, and copying the same page twice leaves duplicates.
+
+## My contribution
+
+I built the complete application: extraction, the NestJS API, the PostgreSQL schema and the Next.js interface. The repository includes unit tests for the API and frontend, and a workflow that runs them on every push.
+
+## Architecture
+
+The API has two modules. One fetches a page and extracts its fields. The other owns stored products. The interface talks to both over REST.
+
+<Architecture />
+
+## Engineering challenges
+
+### Reading pages that disagree
+
+The extractor tries several sources for a title, in order: the main heading, the Open Graph title, the document title, common product selectors, and finally the URL itself. If one is missing, the next is used.
+
+### Never storing a product twice
+
+The source URL is unique in the database, and saving uses an upsert. Reading the same page again updates the record.
+
+### Fast lists with correct totals
+
+A list request needs one page of rows and the total count. Both queries use the same filter and run in parallel.
+
+## Technical decisions
+
+**Two tables with a one-to-one relation.** Core fields live on the product. Longer details sit in a related table and are removed with it.
+
+**Fetch and parse, without a browser.** The pages contain their data in the initial HTML, so the extractor uses an HTTP request and Cheerio. That is lighter than running a headless browser.
+
+**State in custom hooks.** Fetching, filters and scraping live in dedicated React hooks, which keeps components focused on display.
+
+## What it delivers
+
+- Product extraction from a pasted link
+- Search by title or author, price ranges, sorting and pagination
+- Collection statistics, including average and range of prices
+- Docker setup and continuous integration
+
+## What I would change next
+
+Scraping runs inside the request, so a slow page means a slow response. Moving it to a queue would let the interface show progress and allow retries. The extractor also reads more detail fields than the save step currently stores, and closing that gap comes first.

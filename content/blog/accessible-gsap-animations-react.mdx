@@ -1,0 +1,179 @@
+---
+title: Building Accessible Animations with GSAP and React
+slug: accessible-gsap-animations-react
+description: Use GSAP in React without hiding content, breaking navigation or ignoring motion preferences. Covers useGSAP, matchMedia, cleanup and safe reveals.
+publishedAt: '2026-12-27'
+author: Nilesh Patil
+category: Frontend Engineering
+tags:
+- React
+- GSAP
+- Accessibility
+- Next.js
+coverImage: /images/blog/blog-gsap-v2.webp
+coverAlt: Readable motion typography on layered translucent paper
+featured: false
+draft: false
+---
+Scroll through enough portfolios and you will find one that shows a blank screen for two seconds. The content is there, but it is waiting for an animation that has not started.
+
+Animation should add to a page that already works. This guide shows how to do that with GSAP and React, using the patterns behind this website.
+
+## Start from the finished page
+
+The most common reveal pattern sets the hidden state in CSS.
+
+```css
+/* If the script fails, this content never appears. */
+.reveal {
+  opacity: 0;
+  transform: translateY(24px);
+}
+```
+
+This depends on JavaScript loading and running without an error. It also hides text from anyone whose browser blocks scripts.
+
+Reverse it. Leave the content visible in CSS and let GSAP set the starting position when it is ready.
+
+```ts
+gsap.from('.reveal', { y: 24, autoAlpha: 0, duration: 0.7, ease: 'power3.out' })
+```
+
+`from()` begins at the values you give and ends at whatever the element already has. If GSAP never loads, nothing happens and the page is complete.
+
+## Use the hook, not useEffect
+
+React can run effects more than once. In development, Strict Mode mounts components twice on purpose. A `from()` animation created twice may record the hidden state as its destination and leave an element invisible.
+
+The `@gsap/react` package provides a hook that cleans up for you.
+
+```tsx
+'use client'
+
+import { useRef } from 'react'
+import gsap from 'gsap'
+import { useGSAP } from '@gsap/react'
+
+gsap.registerPlugin(useGSAP)
+
+export function Panel({ children }: { children: React.ReactNode }) {
+  const root = useRef<HTMLDivElement>(null)
+
+  useGSAP(
+    () => {
+      gsap.from('[data-item]', { y: 20, autoAlpha: 0, stagger: 0.06 })
+    },
+    { scope: root },
+  )
+
+  return <div ref={root}>{children}</div>
+}
+```
+
+Animations created inside the hook are reverted when the component unmounts, which includes ScrollTriggers. The `scope` option limits selectors to this component, so `[data-item]` cannot match something elsewhere on the page.
+
+## Respect reduced motion
+
+Some people experience dizziness or nausea from movement on screen. Operating systems let them ask for less of it, and browsers pass that on through a media query.
+
+`gsap.matchMedia()` runs a setup function while a query matches, and reverts it when the query stops matching.
+
+```ts
+useGSAP(
+  () => {
+    const mm = gsap.matchMedia()
+
+    mm.add('(prefers-reduced-motion: no-preference)', () => {
+      gsap.from('[data-item]', {
+        y: 24,
+        autoAlpha: 0,
+        stagger: 0.08,
+        scrollTrigger: { trigger: root.current, start: 'top 80%', once: true },
+      })
+    })
+  },
+  { scope: root },
+)
+```
+
+There is no reduced version to write here. Because the page starts complete, doing nothing is the correct alternative.
+
+<Callout title="Reduced does not have to mean none">
+The preference is about movement. A short color change on a button is usually fine, and it still confirms an action. Parallax, zooming and large slides are the ones to remove.
+</Callout>
+
+The same query works for layout. Add `(min-width: 1024px)` to keep an effect on large screens only.
+
+## Avoid the flash
+
+Starting from visible content has a cost. If an element is on screen when the page loads, a visitor may see it, then see it disappear and animate in.
+
+There are three reasonable ways to handle it.
+
+1. **Do not animate it.** Text at the top of a page can simply be there. This is the fastest option.
+2. **Animate with CSS.** Keyframes start with the first paint and need no script.
+3. **Animate only what is below the fold.** By the time someone scrolls there, GSAP is ready.
+
+```css
+@media (prefers-reduced-motion: no-preference) {
+  .hero-line {
+    animation: rise 0.8s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+}
+
+@keyframes rise {
+  from {
+    transform: translateY(0.4em);
+  }
+}
+```
+
+This example moves the heading without fading it. A large heading is often the largest contentful paint, and starting it at zero opacity delays that measurement along with the reader.
+
+<Flow steps="Complete HTML | First paint | CSS entrance | GSAP loads | Scroll reveals" caption="Every step leaves a page that can be read." />
+
+## Keep scroll natural
+
+ScrollTrigger can take control of the scroll position. That makes striking demonstrations and frustrating websites. Three habits keep it comfortable.
+
+- **Use `once: true` for reveals.** Content that has appeared should stay.
+- **Animate `transform` and `opacity`.** Changing height or margin forces the browser to recalculate layout.
+- **Pin rarely.** A pinned section makes scrolling feel broken unless its purpose is obvious.
+
+ScrollTrigger stores positions when it is created. If images or fonts change the layout afterwards, those positions are wrong. Give images explicit dimensions, and call `ScrollTrigger.refresh()` after a large change.
+
+## Do not separate focus from sight
+
+Keyboard users can move to a link inside a section that has not appeared yet. If that section is hidden, focus lands on something invisible.
+
+`autoAlpha` sets `visibility: hidden` at zero, which removes the element from the tab order until it appears. That avoids invisible focus, but the link is unavailable until the trigger fires. For sections with important links, animate position only and leave opacity alone.
+
+Splitting text into letters causes a different problem, because a screen reader may announce fragments. GSAP’s SplitText adds an `aria-label` to the parent by default. If you split text by hand, you need to do the same.
+
+## Test the unhappy paths
+
+Before publishing, check four situations.
+
+1. Turn on reduced motion in the operating system and reload.
+2. Disable JavaScript and confirm that everything is readable.
+3. Navigate away and back several times.
+4. Move through the page using only the Tab key.
+
+The third catches missing cleanup. Duplicate triggers often look fine on the first visit.
+
+## Trade-offs
+
+GSAP adds weight to a page. For a single fade, CSS is enough, and CSS scroll-driven animations now cover more cases each year. GSAP is worth including when you need sequences, precise control or the same behavior in every browser.
+
+## Conclusion
+
+Build the page so that it is complete without animation. Add motion through a hook that cleans up, limit it to people who want it, and never let it hold content back. Done that way, the worst outcome of a failed animation is a page that works.
+
+The same approach applies to 3D, as described in [interactive 3D without slowing down React](/blog/interactive-3d-react-performance/).
+
+## References
+
+- [GSAP: React guide](https://gsap.com/resources/React/)
+- [GSAP: matchMedia()](https://gsap.com/docs/v3/GSAP/gsap.matchMedia/)
+- [MDN: prefers-reduced-motion](https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-motion)
+- [WCAG 2.2: Animation from interactions](https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html)
