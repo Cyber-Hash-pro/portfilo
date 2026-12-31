@@ -21,7 +21,7 @@ import { homeData } from '@/lib/structured-data'
 export const metadata = pageMetadata({
   title: `${profile.name}, ${profile.title}`,
   description:
-    'Nilesh Patil is a Full-Stack, Backend and Forward-Deployed Engineer building NestJS/Node.js services, event-driven systems, LLM agents and React interfaces.',
+    'Nilesh Patil — Full-Stack, Backend & Forward-Deployed Engineer. NestJS, AI agents & React. Resume PDF, phone (+91-7972590399), email & 15-min call booking.',
   path: '/',
 })
 

@@ -32,7 +32,7 @@ export function Hero({ projects }: { projects: Project[] }) {
           </p>
           <div className="enter mt-7 flex flex-wrap gap-3" style={delay(200)}>
             <ButtonLink href="/projects/" arrow>Explore my work</ButtonLink>
-            <ButtonLink href={resume.file} variant="secondary" external>View resume</ButtonLink>
+            <ButtonLink href={resume.file} variant="secondary" external>Resume (PDF)</ButtonLink>
           </div>
           <div className="enter mt-5 flex flex-wrap items-center gap-3" style={delay(230)}>
             <a

@@ -1,4 +1,4 @@
-import { profile } from '@content/profile/profile'
+import { profile, resume } from '@content/profile/profile'
 import { socialLinks } from '@content/profile/social-links'
 import { skillGroups } from '@content/profile/skills'
 import { absoluteUrl, siteUrl } from './site'
@@ -13,6 +13,7 @@ export const personData = {
   name: profile.name,
   url: absoluteUrl('/'),
   email: `mailto:${profile.email}`,
+  telephone: profile.phone,
   jobTitle: profile.title,
   worksFor: { '@type': 'Organization', name: profile.employer, url: 'https://creuto.com' },
   workLocation: { '@type': 'Place', address: { '@type': 'PostalAddress', addressLocality: 'Bhubaneswar', addressRegion: 'Odisha', addressCountry: 'IN' } },
@@ -98,6 +99,19 @@ export const personData = {
     'Remote',
   ],
   knowsAbout: skillGroups.flatMap((group) => group.skills.map((skill) => skill.name)),
+  subjectOf: {
+    '@type': 'DigitalDocument',
+    name: `${profile.name} Resume (PDF)`,
+    url: absoluteUrl(resume.file),
+    encodingFormat: 'application/pdf',
+  },
+  contactPoint: {
+    '@type': 'ContactPoint',
+    telephone: profile.phone,
+    email: profile.email,
+    contactType: 'recruitment and freelance inquiries',
+    url: socialLinks.calendar.href,
+  },
   sameAs: [
     socialLinks.github.href,
     socialLinks.linkedin.href,
