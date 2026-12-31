@@ -116,6 +116,7 @@ export const personData = {
     socialLinks.github.href,
     socialLinks.linkedin.href,
     socialLinks.instagram.href,
+    'https://websitelaunches.com/site/cyberhash.tech',
     ...(siteUrl !== 'https://portfilo-brown.vercel.app' ? ['https://portfilo-brown.vercel.app/'] : ['https://cyberhash.tech/']),
   ],
 }
@@ -123,7 +124,15 @@ export const personData = {
 export const homeData = {
   '@context': context,
   '@graph': [
-    { '@type': 'WebSite', '@id': `${siteUrl}/#website`, url: absoluteUrl('/'), name: profile.name, inLanguage: 'en', publisher: { '@id': personId } },
+    {
+      '@type': 'WebSite',
+      '@id': `${siteUrl}/#website`,
+      url: absoluteUrl('/'),
+      name: profile.name,
+      inLanguage: 'en',
+      publisher: { '@id': personId },
+      sameAs: ['https://websitelaunches.com/site/cyberhash.tech'],
+    },
     personData,
   ],
 }
