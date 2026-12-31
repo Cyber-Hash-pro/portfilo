@@ -1,0 +1,194 @@
+---
+title: 'Connecting AI Assistants to Real Platforms with OAuth-Scoped MCP Servers'
+slug: oauth-scoped-mcp-servers-hitl
+description: How to build remote MCP servers with OAuth 2.0 + PKCE, enforce server-side ownership checks, and protect destructive actions with human-in-the-loop gates.
+publishedAt: '2026-12-31'
+author: Nilesh Patil
+category: AI Engineering
+tags:
+- MCP
+- OAuth 2.0
+- AI Agents
+- Security
+- TypeScript
+coverImage: /images/blog/blog-mcp-oauth-v2.webp
+coverAlt: Dark engineering card with MCP, OAuth, and HITL guard icons, consent-to-approval flow, and TypeScript guard code
+featured: false
+draft: false
+---
+Connecting an AI assistant like ChatGPT or Claude to a real software platform via the **Model Context Protocol (MCP)** turns natural-language prompts into live tool calls. A user pastes your remote MCP server URL, clicks **Connect**, completes OAuth consent, and immediately asks the assistant to search catalog listings, summarize public reviews, or manage drafts.
+
+The hard engineering part is not exposing tools—it is ensuring the assistant **cannot exceed the user’s permissions or perform unchecked destructive actions**.
+
+## How a remote MCP plugin connects in practice
+
+From the user’s perspective, connecting a custom remote MCP server follows a clear sequence:
+
+1. In the AI client’s plugins or connectors settings, the user adds a **custom remote MCP server URL** (Streamable HTTP / SSE transport).
+2. The client discovers the server’s OAuth metadata (`.well-known/oauth-protected-resource` and authorization endpoints) and prompts the user to **Connect**.
+3. The user signs in on your platform and approves scoped OAuth 2.0 + PKCE permissions.
+4. Once connected, the AI client sends the user’s Bearer access token with every `tools/call` request.
+
+Because the OAuth token travels on the transport layer—outside the LLM’s prompt and tool arguments—your MCP server knows **who** is calling without trusting the model to pass a `userId`.
+
+<Diagram
+  title="OAuth-scoped MCP server and HITL flow"
+  nodes='[{"id":"client","layer":"interface","label":"AI host client","detail":"Adds MCP URL and OAuth Connect"},{"id":"oauth","layer":"services","label":"OAuth 2.0 + PKCE","detail":"Scoped tokens and consent"},{"id":"mcp","layer":"services","label":"MCP tool server","detail":"Auth, ownership and HITL gates"},{"id":"db","layer":"data","label":"Platform database","detail":"Owned drafts and public items"},{"id":"audit","layer":"data","label":"Audit and approval log","detail":"Pending actions and receipts"},{"id":"core","layer":"infrastructure","label":"Platform APIs","detail":"Search, catalog and publishing"}]'
+  edges='[{"from":"client","to":"oauth","via":"User sign-in and PKCE exchange"},{"from":"client","to":"mcp","via":"Bearer token + tools/call"},{"from":"mcp","to":"db","via":"Verify ownerId === callerId"},{"from":"mcp","to":"audit","via":"Record tool execution or gate"},{"from":"mcp","to":"core","via":"Execute scoped read or write"}]'
+/>
+
+## Separating read discovery from authenticated writes
+
+A well-structured MCP server divides its tools by risk level:
+
+- **Read / Discovery tools** (such as `search_listings`, `get_listing_details`, `summarize_public_reviews`): read-only, bounded pagination, no side effects.
+- **Draft / Write tools** (such as `create_draft`, `update_draft_fields`): require authenticated scope (`listings:write`) and verify that `draft.ownerId === caller.userId`.
+- **Destructive / High-impact tools** (such as `delete_draft`, `publish_listing`, `transfer_ownership`): require strict ownership verification **plus** a human-in-the-loop (HITL) approval gate.
+
+<Callout title="Never let the model supply caller identity">
+A common mistake in early MCP demos is adding `userId: z.string()` to the tool’s input schema. If the model controls `userId`, prompt injection in a public review can trick the assistant into querying or deleting another user’s draft. Always derive `callerId` strictly from the verified OAuth token.
+</Callout>
+
+## Implementing OAuth verification and ownership checks
+
+Validate the Bearer token at the MCP HTTP boundary, attach the verified caller context to every tool handler, and validate all tool arguments with Zod.
+
+```ts
+import { z } from 'zod'
+
+interface CallerContext {
+  userId: string
+  scopes: Set<string>
+}
+
+export async function authenticateMcpRequest(authHeader?: string): Promise<CallerContext> {
+  if (!authHeader?.startsWith('Bearer ')) {
+    throw new UnauthorizedError('Missing Bearer OAuth token')
+  }
+  const token = authHeader.slice('Bearer '.length).trim()
+  const claims = await oauthVerifier.verifyAccessToken(token)
+
+  return {
+    userId: claims.sub,
+    scopes: new Set(claims.scope.split(' ').filter(Boolean)),
+  }
+}
+
+const UpdateDraftInput = z.object({
+  draftId: z.string().min(1),
+  tagline: z.string().max(120).optional(),
+  summary: z.string().max(600).optional(),
+})
+
+export async function handleUpdateDraft(rawArgs: unknown, caller: CallerContext) {
+  if (!caller.scopes.has('listings:write')) {
+    return toolError('FORBIDDEN', 'Missing listings:write OAuth scope.')
+  }
+
+  const input = UpdateDraftInput.parse(rawArgs)
+  const draft = await draftsRepo.findById(input.draftId)
+
+  if (!draft) {
+    return toolError('NOT_FOUND', 'Draft does not exist.')
+  }
+
+  // Ownership check uses caller.userId from the OAuth token, never from model input.
+  if (draft.ownerId !== caller.userId) {
+    return toolError('FORBIDDEN', 'You do not own this draft.')
+  }
+
+  const updated = await draftsRepo.updateOwned(input.draftId, caller.userId, input)
+  await auditLog.record({ actorId: caller.userId, action: 'draft.updated', targetId: updated.id })
+
+  return { status: 'updated', draftId: updated.id }
+}
+```
+
+## Protecting destructive actions with human-in-the-loop approval gates
+
+What happens if a user—or a malicious prompt hidden inside external text—asks the AI assistant: *“Delete my draft now”*?
+
+Without a human-in-the-loop (HITL) gate, the assistant fires `delete_draft` and wipes the work permanently. With a two-step HITL gate, the MCP tool refuses to execute destruction in one turn. Instead, it creates a short-lived **pending confirmation token** (or approval link in your platform UI) and asks the human to explicitly confirm.
+
+<Flow steps="Prompt asks to delete | Verify OAuth + ownership | Create pending approval | User confirms in UI/token | Execute and audit" caption="Destructive MCP tools pause behind an explicit human approval gate before mutating or deleting records." />
+
+```ts
+const DeleteDraftInput = z.object({
+  draftId: z.string().min(1),
+  approvalToken: z.string().optional(),
+})
+
+export async function handleDeleteDraft(rawArgs: unknown, caller: CallerContext) {
+  if (!caller.scopes.has('listings:delete')) {
+    return toolError('FORBIDDEN', 'Missing listings:delete OAuth scope.')
+  }
+
+  const input = DeleteDraftInput.parse(rawArgs)
+  const draft = await draftsRepo.findById(input.draftId)
+
+  if (!draft || draft.ownerId !== caller.userId) {
+    return toolError('FORBIDDEN', 'Draft not found or not owned by caller.')
+  }
+
+  // Step 1: No confirmation token yet -> stage approval and stop.
+  if (!input.approvalToken) {
+    const approval = await approvalsRepo.createPending({
+      userId: caller.userId,
+      action: 'draft.delete',
+      targetId: draft.id,
+      ttlSeconds: 300,
+    })
+
+    return {
+      status: 'approval_required',
+      message: `Confirm deletion of "${draft.title}" before proceeding.`,
+      approvalUrl: `${process.env.APP_URL}/approvals/${approval.id}`,
+      expiresAt: approval.expiresAt,
+    }
+  }
+
+  // Step 2: Verify approval belongs to the same caller, action, and target.
+  const consumed = await approvalsRepo.consumeIfValid({
+    token: input.approvalToken,
+    userId: caller.userId,
+    action: 'draft.delete',
+    targetId: draft.id,
+  })
+
+  if (!consumed) {
+    return toolError('APPROVAL_INVALID', 'Approval token is missing, expired, or already used.')
+  }
+
+  await draftsRepo.softDeleteOwned(draft.id, caller.userId)
+  await auditLog.record({ actorId: caller.userId, action: 'draft.deleted', targetId: draft.id })
+
+  return { status: 'deleted', draftId: draft.id }
+}
+```
+
+## Tool design checklist for production MCP servers
+
+| Tool category | Auth required | Ownership check | Approval / HITL gate | Audit log |
+| --- | --- | --- | --- | --- |
+| Public search & review summaries | Optional / read scope | N/A (public records only) | No | Rate-limited |
+| Create or update user draft | Yes (`write` scope) | `ownerId === caller.userId` | Optional / field validation | Yes |
+| Delete draft or publish live | Yes (`delete` / `publish`) | `ownerId === caller.userId` | **Mandatory** | Yes |
+
+## Common mistakes
+
+- **Returning raw internal errors or stack traces to the LLM.** Return structured, minimal error codes (`FORBIDDEN`, `APPROVAL_REQUIRED`, `NOT_FOUND`) so the model explains the state cleanly without leaking internal schema details.
+- **Letting read tools summarize private fields.** When summarizing reviews or listings, filter to strictly public columns so private drafts or confidential tokens never enter the model’s context window.
+- **Reusable confirmation tokens.** Bind every HITL approval token to `(userId, action, targetId)` with a short TTL and single-use consumption.
+
+## Conclusion
+
+Shipping an MCP plugin people can trust means treating the AI assistant as an untrusted intermediary acting on behalf of a verified user. Authenticate via OAuth 2.0 + PKCE, bind every query and mutation to the token’s `callerId`, separate public reads from owned writes, and put destructive operations behind explicit human-in-the-loop approval gates with an audit trail.
+
+For how to isolate confidential keys and structure ownership boundaries inside your database layer, see [data model design in the AI era](/blog/data-model-design-ai-era-snapshots-locking/).
+
+## References
+
+- [Model Context Protocol Specification](https://modelcontextprotocol.io/specification/latest)
+- [MCP Authorization Specification (OAuth 2.1 / PKCE)](https://modelcontextprotocol.io/specification/latest/basic/authorization)
+- [OWASP Top 10 for LLM Applications: Excessive Agency](https://genai.owasp.org/llmrisk/llm062025-excessive-agency/)
+

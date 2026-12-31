@@ -6,7 +6,7 @@ import remarkGfm from 'remark-gfm'
 import type { MDXComponents } from 'mdx/types'
 import Link from 'next/link'
 import { CodeBlock } from '@/components/blog/CodeBlock'
-import { Callout, Flow } from '@/components/blog/MdxBlocks'
+import { Callout, Diagram, Flow, Video } from '@/components/blog/MdxBlocks'
 
 export interface Heading {
   id: string
@@ -16,7 +16,9 @@ export interface Heading {
 
 const baseComponents: MDXComponents = {
   Callout,
+  Diagram,
   Flow,
+  Video,
   pre: CodeBlock,
   a: ({ href = '', children, ...props }) =>
     href.startsWith('/') ? (

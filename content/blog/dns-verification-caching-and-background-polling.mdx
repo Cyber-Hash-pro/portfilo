@@ -1,0 +1,232 @@
+---
+title: 'Reliable DNS Verification: Bypassing Local Caching and Background Polling'
+slug: dns-verification-caching-and-background-polling
+description: Why domain TXT checks fail behind local OS DNS caches, how querying public resolvers directly fixes it, and how bounded background jobs verify domains reliably.
+publishedAt: '2026-12-31'
+author: Nilesh Patil
+category: Backend Engineering
+tags:
+- DNS
+- Node.js
+- BullMQ
+- Redis
+- Reliability
+coverImage: /images/blog/blog-dns-v2.webp
+coverAlt: Dark engineering card with Google, Cloudflare, and Redis icons, DNS polling pipeline, and TypeScript worker code
+featured: true
+draft: false
+---
+Verifying domain ownership looks like ten lines of code until it runs in production. You tell a user to add a `TXT` record, they click **Verify domain**, and your API calls `dns.resolveTxt(domain)`.
+
+Then the real bugs appear. First, the user updates their DNS record, clicks verify, and your server still reads the old cached response from its local resolver. Second, the user clicks verify, gets tired of waiting for DNS propagation, and closes the browser tab—so the domain stays unclaimed forever even after the record propagates two minutes later.
+
+This post walks through both failures and the architecture that fixes them: bypassing local DNS caching by querying multiple public and authoritative resolvers, and moving verification into a bounded BullMQ background polling pipeline.
+
+## Why local DNS checks lie during verification
+
+When a Node.js process calls `dns.resolveTxt(domain)` using the default `dns` module, it does not ask the domain’s authoritative nameserver directly. It asks the operating system’s configured stub resolver (such as `systemd-resolved`, `/etc/resolv.conf`, or a VPC recursive resolver).
+
+Every hop in that chain caches answers according to TTL—including **negative responses (`NXDOMAIN` / `NODATA`)** when a record did not exist five seconds earlier.
+
+- If your API checks before the user finishes adding the `TXT` record, the local resolver caches the miss.
+- Subsequent clicks on **Verify domain** hit that stale local cache instead of seeing the newly published record.
+- Worse, different API instances in a cluster can have different cached states, making verification appear random.
+
+<Callout title="Negative caching is the hidden trap">
+Even if a domain had no `TXT` record yet, recursive resolvers cache the absence of a record for the zone’s SOA minimum TTL. Polling the OS resolver repeatedly just replays the cached miss.
+</Callout>
+
+## Architecture overview
+
+Instead of relying on one synchronous check against the local resolver, split verification into two parts: a **cache-bypassing resolver layer** that queries public resolvers and authoritative nameservers directly, and a **bounded background job** that keeps checking after the user leaves the page.
+
+<Diagram
+  title="DNS verification pipeline"
+  nodes='[{"id":"ui","layer":"interface","label":"Domain settings UI","detail":"Click Verify and leave"},{"id":"api","layer":"services","label":"Verification API","detail":"Enqueues bounded job"},{"id":"worker","layer":"services","label":"DNS worker","detail":"Multi-resolver checks"},{"id":"queue","layer":"data","label":"Redis and BullMQ","detail":"Delayed retries with cutoff"},{"id":"db","layer":"data","label":"Domain store","detail":"pending -> verified or failed"},{"id":"resolvers","layer":"infrastructure","label":"Public and NS resolvers","detail":"8.8.8.8, 1.1.1.1, 9.9.9.9, NS"}]'
+  edges='[{"from":"ui","to":"api","via":"POST /domains/:id/verify"},{"from":"api","to":"queue","via":"Enqueue verification job"},{"from":"api","to":"db","via":"Mark status pending"},{"from":"queue","to":"worker","via":"Scheduled polling attempts"},{"from":"worker","to":"resolvers","via":"Fresh TXT/CNAME lookup"},{"from":"worker","to":"db","via":"Claim domain or expire"}]'
+/>
+
+## Bypassing the local DNS cache with multiple resolvers
+
+Node.js lets you instantiate isolated `dns.Resolver` instances that talk directly to external resolvers instead of the OS stub cache, and you can combine them with DNS-over-HTTPS (DoH) endpoints from providers like Google (`8.8.8.8`), Cloudflare (`1.1.1.1`), and Quad9 (`9.9.9.9`), plus the domain’s own authoritative nameservers.
+
+Querying multiple independent resolvers—and checking authoritative nameservers directly when possible—removes single-resolver staleness.
+
+```ts
+import { Resolver } from 'node:dns/promises'
+
+const PUBLIC_RESOLVERS = [
+  { name: 'cloudflare', servers: ['1.1.1.1', '1.0.0.1'] },
+  { name: 'google', servers: ['8.8.8.8', '8.8.4.4'] },
+  { name: 'quad9', servers: ['9.9.9.9', '149.112.112.112'] },
+] as const
+
+async function resolveTxtFromServers(host: string, servers: readonly string[]): Promise<string[]> {
+  const resolver = new Resolver({ timeout: 3500, tries: 1 })
+  resolver.setServers([...servers])
+  const records = await resolver.resolveTxt(host)
+  return records.map((chunks) => chunks.join('').trim())
+}
+
+async function resolveFromAuthoritativeNs(host: string, apexDomain: string): Promise<string[]> {
+  const bootstrap = new Resolver({ timeout: 3500, tries: 1 })
+  bootstrap.setServers(['1.1.1.1', '8.8.8.8'])
+
+  const nsHosts = await bootstrap.resolveNs(apexDomain)
+  if (nsHosts.length === 0) return []
+
+  const nsIps = (await Promise.all(nsHosts.slice(0, 2).map((ns) => bootstrap.resolve4(ns).catch(() => [])))).flat()
+  if (nsIps.length === 0) return []
+
+  return resolveTxtFromServers(host, nsIps)
+}
+
+export async function checkDomainTxtRecord(
+  verificationHost: string,
+  apexDomain: string,
+  expectedToken: string,
+): Promise<{ verified: boolean; matchedVia?: string }> {
+  const checks = [
+    { name: 'authoritative-ns', run: () => resolveFromAuthoritativeNs(verificationHost, apexDomain) },
+    ...PUBLIC_RESOLVERS.map((provider) => ({
+      name: provider.name,
+      run: () => resolveTxtFromServers(verificationHost, provider.servers),
+    })),
+  ]
+
+  const results = await Promise.allSettled(checks.map(async (check) => ({ name: check.name, values: await check.run() })))
+
+  for (const result of results) {
+    if (result.status === 'fulfilled' && result.value.values.includes(expectedToken)) {
+      return { verified: true, matchedVia: result.value.name }
+    }
+  }
+
+  return { verified: false }
+}
+```
+
+For environments behind strict outbound UDP port-53 firewalls, you can also fall back to HTTPS DoH endpoints (`https://dns.google/resolve` and `https://cloudflare-dns.com/dns-query` with `Accept: application/dns-json`) with `cache: 'no-store'`.
+
+| Lookup strategy | Local OS cache bypassed? | Survives firewall blocking UDP 53? | Handles newly created records? |
+| --- | --- | --- | --- |
+| Default `dns.resolveTxt` | No | Depends on VPC | Poorly (negative TTL caches) |
+| Custom `Resolver` (`1.1.1.1`, `8.8.8.8`, `9.9.9.9`) | Yes | No (needs UDP/TCP 53) | Good |
+| Direct authoritative `NS` lookup | Yes (no recursive cache) | No | Best (immediate once NS updates) |
+| DNS-over-HTTPS (`no-store`) | Yes | Yes (standard HTTPS 443) | Good |
+
+## Why synchronous verification leaves domains unclaimed
+
+Even with direct multi-provider lookups, DNS propagation across registrars takes anywhere from 30 seconds to 15 minutes. If verification only happens while the user keeps the modal open, two things break:
+
+1. The user clicks **Verify domain**, sees “pending”, closes the tab, and assumes it is running.
+2. When the record propagates two minutes later, nobody calls the endpoint again—so the domain stays unverified and unclaimed.
+
+<Flow steps="User clicks Verify | Save pending state | Enqueue background job | Poll on schedule | Claim or expire" caption="Verification outlives the browser session and updates domain state automatically." />
+
+## Bounded background polling with BullMQ
+
+The fix is to trigger a durable background job the moment the user initiates verification—and enforce a **strict expiry cutoff** so dead or misconfigured domains do not poll forever.
+
+```ts
+import { Queue, Worker, UnrecoverableError } from 'bullmq'
+
+const connection = { host: '127.0.0.1', port: 6379 }
+const dnsQueue = new Queue('domain-verification', { connection })
+
+const MAX_ATTEMPTS = 12
+const POLL_DELAYS_MS = [10_000, 20_000, 30_000, 60_000, 120_000, 300_000]
+
+export async function startDomainVerification(domainId: string) {
+  await domains.markPending(domainId)
+
+  await dnsQueue.add(
+    'poll-dns',
+    { domainId, attempt: 1, startedAt: Date.now() },
+    {
+      jobId: `verify-domain-${domainId}`,
+      removeOnComplete: { age: 3600 },
+      removeOnFail: { age: 24 * 3600 },
+    },
+  )
+}
+```
+
+Instead of relying on an unbounded `while` loop or infinite cron scan across all unverified domains, each failed attempt schedules the next check with increasing delay until either the record matches or `MAX_ATTEMPTS` / `MAX_WINDOW_MS` is reached.
+
+```ts
+const MAX_WINDOW_MS = 30 * 60 * 1000 // Stop polling after 30 minutes
+
+new Worker(
+  'domain-verification',
+  async (job) => {
+    const { domainId, attempt, startedAt } = job.data
+    const domain = await domains.findById(domainId)
+
+    if (!domain || domain.status === 'verified') {
+      return { skipped: true }
+    }
+
+    const check = await checkDomainTxtRecord(
+      `_verify.${domain.hostname}`,
+      domain.apexDomain,
+      domain.verificationToken,
+    )
+
+    if (check.verified) {
+      // Atomic conditional update prevents claiming if ownership changed mid-flight.
+      const claimed = await domains.claimIfPending(domainId, domain.ownerId, check.matchedVia)
+      if (!claimed) {
+        throw new UnrecoverableError('Domain is no longer claimable by this account')
+      }
+      return { verified: true, via: check.matchedVia }
+    }
+
+    const elapsed = Date.now() - startedAt
+    if (attempt >= MAX_ATTEMPTS || elapsed >= MAX_WINDOW_MS) {
+      await domains.markExpired(domainId, 'DNS record not detected within verification window')
+      return { verified: false, stopped: true }
+    }
+
+    const nextDelay = POLL_DELAYS_MS[Math.min(attempt - 1, POLL_DELAYS_MS.length - 1)]
+    await dnsQueue.add(
+      'poll-dns',
+      { domainId, attempt: attempt + 1, startedAt },
+      {
+        jobId: `verify-domain-${domainId}-attempt-${attempt + 1}`,
+        delay: nextDelay,
+        removeOnComplete: true,
+      },
+    )
+
+    return { verified: false, nextAttempt: attempt + 1 }
+  },
+  { connection, concurrency: 10 },
+)
+```
+
+Notice three defensive details in that worker:
+
+1. **Unique `jobId` per domain and attempt** prevents a user hammering **Verify domain** from creating ten overlapping polling chains.
+2. **Hard cutoff (`MAX_ATTEMPTS` and `MAX_WINDOW_MS`)** ensures typoed DNS records fail cleanly and stop consuming worker capacity.
+3. **Atomic claim (`claimIfPending`)** guarantees that if another account initiated or superseded the claim while propagation was in flight, two owners cannot both claim the same hostname.
+
+## Common mistakes
+
+- **Using `job.attemptsMade` with `throw new Error` for normal “not propagated yet” polling.** Throwing errors fills Sentry/logs with false alerts and mixes real network crashes with normal propagation waits. Explicit delayed re-enqueue keeps real failures visible.
+- **Skipping ownership scoping on the claim.** Always verify `(domainId, ownerId, verificationToken)` together in the database update, and enforce unique constraints on verified hostnames.
+- **Checking only `8.8.8.8`.** Individual public resolvers can still hold an earlier negative cache entry for a few minutes. Querying authoritative nameservers alongside multiple public providers catches propagation immediately.
+
+## Conclusion
+
+Reliable domain verification has two non-negotiable rules: never trust the local OS DNS cache, and never tie verification completion to an open browser tab. Query authoritative and public resolvers directly, move polling into a Redis-backed queue with bounded backoff, and expire unverified attempts cleanly so the system stays self-healing without wasting workers.
+
+When the domain claims or expires, notifying the owner reliably raises the next engineering challenge—covered in [designing reliable push notifications](/blog/reliable-push-notifications-fcm-bullmq/).
+
+## References
+
+- [Node.js DNS `Resolver` documentation](https://nodejs.org/api/dns.html#class-dnsresolver)
+- [Cloudflare DNS-over-HTTPS JSON API](https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-json/)
+- [BullMQ Delayed Jobs](https://docs.bullmq.io/guide/jobs/delayed)
+- [RFC 2308: Negative Caching of DNS Queries](https://datatracker.ietf.org/doc/html/rfc2308)
+

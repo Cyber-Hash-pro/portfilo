@@ -1,0 +1,213 @@
+---
+title: 'Syncing MongoDB to Typesense for Typo-Tolerant Search and Faceted Discovery'
+slug: syncing-mongodb-to-typesense-search
+description: How to keep Typesense synchronized with MongoDB for fast frontend search, faceted filtering, bulk backfills, and out-of-order incremental updates.
+publishedAt: '2026-12-31'
+author: Nilesh Patil
+category: Backend Engineering
+tags:
+- Typesense
+- MongoDB
+- Search
+- BullMQ
+- Next.js
+coverImage: /images/blog/blog-typesense-v2.webp
+coverAlt: Dark engineering card with Typesense, MongoDB, and BullMQ icons, search sync flow, and TypeScript upsert code
+featured: false
+draft: false
+---
+Running search and multi-facet filtering directly against MongoDB with `$regex` or basic `$text` indexes works only while collections are small. Once users combine keyword search, typo tolerance, category facets, rating ranges, and custom sorting, MongoDB queries start scanning large index slices and hurting latency across the rest of the app.
+
+The clean solution is to keep **MongoDB as the primary source of truth** and sync searchable projections into **Typesense** for frontend discovery—while keeping analytics in ClickHouse if you also run time-series metrics.
+
+## Why frontend search needs its own engine
+
+Operational databases are built to store normalized or semi-structured records safely. Search engines are built for inverted-index matching, prefix completion, typo tolerance, and fast facet counts.
+
+- **Typo tolerance out of the box.** A user typing `"react native devlopment"` still finds matching records without complex regex patterns.
+- **Instant multi-facet counts.** Typesense computes category, location, and tag counts alongside results in milliseconds.
+- **Zero load on transactional reads.** Heavy browse/filter traffic hits Typesense directly (or via a thin search API), leaving MongoDB free for writes and checkout flows.
+
+<Callout title="Sync searchable projections, never entire documents">
+Never index passwords, webhook secrets, internal notes, or raw PII into Typesense. Define an explicit projection mapper that extracts only the public fields required for search, faceting, and card display.
+</Callout>
+
+## Architecture overview
+
+Writes always land in MongoDB first. A sync queue worker fetches the canonical document from MongoDB and upserts (or deletes) its Typesense projection, while a scheduled cron job reconciles missed documents.
+
+<Diagram
+  title="MongoDB to Typesense sync pipeline"
+  nodes='[{"id":"web","layer":"interface","label":"Search and filter UI","detail":"Debounced query and facets"},{"id":"api","layer":"services","label":"Catalog API","detail":"Writes MongoDB, enqueues sync"},{"id":"worker","layer":"services","label":"Sync worker","detail":"Fetches latest and upserts"},{"id":"mongo","layer":"data","label":"MongoDB","detail":"Canonical source of truth"},{"id":"queue","layer":"data","label":"Redis and BullMQ","detail":"Ordered and retried sync jobs"},{"id":"typesense","layer":"infrastructure","label":"Typesense cluster","detail":"Typo-tolerant facet index"}]'
+  edges='[{"from":"web","to":"typesense","via":"Search and facet queries"},{"from":"web","to":"api","via":"Create, update or delete"},{"from":"api","to":"mongo","via":"Commit source record"},{"from":"api","to":"queue","via":"Enqueue sync by entityId"},{"from":"queue","to":"worker","via":"Process sync job"},{"from":"worker","to":"mongo","via":"Read fresh projection"},{"from":"worker","to":"typesense","via":"Upsert or delete document"}]'
+/>
+
+## Defining the Typesense collection schema
+
+Design the Typesense schema explicitly around what the frontend searches, filters, and sorts on. Marking only filterable fields as `facet: true` keeps memory footprint lean.
+
+```ts
+import Typesense from 'typesense'
+
+export const typesense = new Typesense.Client({
+  nodes: [{ host: process.env.TYPESENSE_HOST ?? 'localhost', port: 8108, protocol: 'http' }],
+  apiKey: process.env.TYPESENSE_ADMIN_KEY ?? '',
+  connectionTimeoutSeconds: 5,
+})
+
+export async function ensureCatalogCollection() {
+  const name = 'catalog_items'
+  try {
+    await typesense.collections(name).retrieve()
+  } catch {
+    await typesense.collections().create({
+      name,
+      fields: [
+        { name: 'id', type: 'string' },
+        { name: 'title', type: 'string' },
+        { name: 'summary', type: 'string' },
+        { name: 'categories', type: 'string[]', facet: true },
+        { name: 'tags', type: 'string[]', facet: true },
+        { name: 'status', type: 'string', facet: true },
+        { name: 'popularity_score', type: 'float', sort: true },
+        { name: 'updated_at', type: 'int64', sort: true },
+      ],
+      default_sorting_field: 'popularity_score',
+    })
+  }
+}
+```
+
+## Mapping MongoDB documents and handling out-of-order updates
+
+A classic sync bug occurs when two updates happen quickly (`v1` at `10:00:01` and `v2` at `10:00:02`) and you put the document snapshot directly into the queue payload. If worker A stalls and writes `v1` after worker B writes `v2`, the search index goes stale.
+
+Instead, **enqueue only the `entityId`** and let the sync worker read the latest state directly from MongoDB right before upserting into Typesense.
+
+```ts
+interface CatalogDoc {
+  _id: { toString(): string }
+  title: string
+  summary: string
+  categories: string[]
+  tags: string[]
+  status: 'published' | 'draft' | 'archived'
+  popularityScore: number
+  updatedAt: Date
+  deletedAt?: Date | null
+}
+
+export function toSearchDocument(doc: CatalogDoc) {
+  return {
+    id: doc._id.toString(),
+    title: doc.title,
+    summary: doc.summary,
+    categories: doc.categories,
+    tags: doc.tags,
+    status: doc.status,
+    popularity_score: doc.popularityScore,
+    updated_at: Math.floor(doc.updatedAt.getTime() / 1000),
+  }
+}
+
+export async function syncEntityToTypesense(entityId: string) {
+  const doc = await mongoCatalog.findById(entityId)
+
+  // Tombstone or unpublished items must be removed from public search immediately.
+  if (!doc || doc.deletedAt || doc.status !== 'published') {
+    await typesense
+      .collections('catalog_items')
+      .documents(entityId)
+      .delete()
+      .catch((error: { httpStatus?: number }) => {
+        if (error?.httpStatus !== 404) throw error
+      })
+    return { action: 'deleted' }
+  }
+
+  await typesense.collections('catalog_items').documents().upsert(toSearchDocument(doc))
+  return { action: 'upserted' }
+}
+```
+
+<Flow steps="Write to MongoDB | Enqueue entityId | Worker reads latest doc | Upsert or delete | Search stays fresh" caption="Fetching the latest document inside the worker prevents stale queue payloads from overwriting newer edits." />
+
+## Bulk backfill and cron reconciliation
+
+When deploying a new search collection—or recovering after downtime—stream documents from MongoDB in batches using Typesense’s JSONL bulk `import` API with `action: 'upsert'`.
+
+```ts
+export async function backfillCatalogToTypesense() {
+  const cursor = mongoCatalog.find({ deletedAt: null, status: 'published' }).cursor({ batchSize: 500 })
+  let batch: ReturnType<typeof toSearchDocument>[] = []
+
+  for await (const doc of cursor) {
+    batch.push(toSearchDocument(doc))
+    if (batch.length >= 500) {
+      await typesense.collections('catalog_items').documents().import(batch, { action: 'upsert' })
+      batch = []
+    }
+  }
+
+  if (batch.length > 0) {
+    await typesense.collections('catalog_items').documents().import(batch, { action: 'upsert' })
+  }
+}
+```
+
+Pair that with a nightly or hourly reconciliation sweep checking `updatedAt >= lastSyncWatermark` so missed webhook/worker events heal automatically.
+
+## Frontend search query pattern
+
+On the frontend (or inside a lightweight BFF search route), build queries with explicit `query_by` field weights, `filter_by` facets, and `per_page` bounds—never exposing an admin API key to browser code.
+
+```ts
+export async function searchCatalog(params: {
+  q: string
+  category?: string
+  page?: number
+}) {
+  const filters = ['status:=published']
+  if (params.category) {
+    filters.push(`categories:=\`${params.category.replace(/`/g, '')}\``)
+  }
+
+  return typesense.collections('catalog_items').documents().search({
+    q: params.q || '*',
+    query_by: 'title,tags,summary',
+    query_by_weights: '4,2,1',
+    filter_by: filters.join(' && '),
+    facet_by: 'categories,tags',
+    sort_by: params.q ? '_text_match:desc,popularity_score:desc' : 'popularity_score:desc',
+    page: params.page ?? 1,
+    per_page: 20,
+    num_typos: 2,
+  })
+}
+```
+
+| Concern | Handling | Why |
+| --- | --- | --- |
+| Out-of-order writes | Enqueue ID, read latest in worker | Prevents stale overwrites |
+| Soft deletes & unpublishing | Delete doc from Typesense, ignore `404` | Keeps private/draft items out of search |
+| Admin vs Search key | Scoped search-only key for public queries | Admin keys stay strictly server-side |
+| Initial load / drift | Batch `import(..., { action: 'upsert' })` + cron | Recovers cleanly without downtime |
+
+## Common mistakes
+
+- **Shipping admin API keys in frontend bundles.** Always generate a read-only, collection-scoped search key—or proxy search through a server route.
+- **Forgetting to handle `404` on deletes.** Deleting a draft that was never indexed returns `404` from Typesense; treat it as already clean instead of retrying forever.
+- **Mixing analytics queries into search.** Use Typesense for discovery and [ClickHouse alongside MongoDB](/blog/clickhouse-alongside-mongodb-analytics/) for time-series counts and revenue math.
+
+## Conclusion
+
+Syncing MongoDB to Typesense gives your frontend fast, typo-tolerant faceted search while keeping MongoDB cleanly focused on source-of-truth writes. Enqueue only IDs, fetch fresh projections inside workers, delete unpublished records idempotently, and keep a bulk backfill script ready for schema evolutions.
+
+For how to structure those source-of-truth models safely—including keeping confidential fields isolated from search projections—see [data model design in the AI era](/blog/data-model-design-ai-era-snapshots-locking/).
+
+## References
+
+- [Typesense Collection Schema Documentation](https://typesense.org/docs/latest/api/collections.html)
+- [Typesense Document Import & Sync](https://typesense.org/docs/latest/api/documents.html#index-multiple-documents)
+- [Typesense Search Parameters](https://typesense.org/docs/latest/api/search.html)
+

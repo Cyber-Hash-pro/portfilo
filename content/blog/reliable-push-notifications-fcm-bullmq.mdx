@@ -1,0 +1,205 @@
+---
+title: 'Designing Reliable Push Notifications: Deduplication, Retries and Tracking'
+slug: reliable-push-notifications-fcm-bullmq
+description: How to prevent duplicate push notifications, prune stale FCM device tokens, and track per-recipient delivery reliably with Node.js, BullMQ and Redis.
+publishedAt: '2026-12-31'
+author: Nilesh Patil
+category: Backend Engineering
+tags:
+- Notifications
+- BullMQ
+- Redis
+- FCM
+- Reliability
+coverImage: /images/blog/blog-notifications-v2.webp
+coverAlt: Dark engineering card with FCM, BullMQ, and MongoDB icons, delivery pipeline, and TypeScript push worker code
+featured: false
+draft: false
+---
+Adding push notifications for the first time feels straightforward: fetch the user’s device token, call the Firebase Cloud Messaging (FCM) SDK, and return `200 OK`.
+
+In real traffic—especially on booking, commerce, and live-update platforms—that simple implementation breaks quickly. A user gets the same confirmation notification twice, expired device tokens fail on every broadcast, and slow push API calls stall the checkout or booking endpoint.
+
+This guide covers the production architecture that fixes those failures: queue isolation, token deduplication, permanent-vs-transient error classification, and per-recipient delivery tracking.
+
+## What breaks in a first-pass notification service
+
+Three failure modes show up almost immediately once real mobile and web clients connect:
+
+1. **Duplicate notifications.** A user installs the app twice, refreshes an FCM token without deleting the old one, or a retry runs after a partial batch failure—causing two or three identical alerts for one booking.
+2. **Zombie device tokens.** Users uninstall the app or clear browser permissions. Those dead tokens stay in the database and fail on every future campaign, wasting provider quota and triggering useless retries.
+3. **Request-path coupling.** Calling FCM inside an HTTP handler makes booking confirmation latency depend on an external push provider’s tail latency.
+
+<Callout title="Deduplicate both the trigger and the tokens">
+Even if a background job only runs once, storing duplicate FCM tokens for one device—or emitting duplicate domain events—still delivers multiple notifications to the same phone.
+</Callout>
+
+## Architecture overview
+
+The booking or order service should only commit the business action and enqueue a notification intent. A dedicated worker handles token deduplication, batched multicast delivery, token cleanup, and per-recipient state.
+
+<Diagram
+  title="Push notification delivery architecture"
+  nodes='[{"id":"trigger","layer":"interface","label":"Domain action","detail":"Booking or order update"},{"id":"api","layer":"services","label":"Notification producer","detail":"Idempotent enqueue"},{"id":"worker","layer":"services","label":"Delivery worker","detail":"Dedup, batch and classify"},{"id":"queue","layer":"data","label":"Redis and BullMQ","detail":"Backoff retries and locks"},{"id":"store","layer":"data","label":"Token and delivery DB","detail":"Unique token and receipt log"},{"id":"fcm","layer":"infrastructure","label":"FCM multicast API","detail":"Send up to 500 tokens"}]'
+  edges='[{"from":"trigger","to":"api","via":"Event or service call"},{"from":"api","to":"queue","via":"Enqueue with idempotency jobId"},{"from":"queue","to":"worker","via":"Async batch delivery"},{"from":"worker","to":"store","via":"Fetch active tokens and mark sent"},{"from":"worker","to":"fcm","via":"sendEachForMulticast"}]'
+/>
+
+## Enforcing token uniqueness and event idempotency
+
+Token cleanup starts at registration time. Never blindly append tokens into an array on the user document without uniqueness constraints. Store device tokens in a dedicated collection or table keyed by the token string itself, updated with `upsert`.
+
+```ts
+export async function registerDeviceToken(input: {
+  userId: string
+  token: string
+  platform: 'android' | 'ios' | 'web'
+}) {
+  // Moving a token across accounts on shared devices prevents cross-user leaks.
+  await deviceTokens.upsertByToken({
+    token: input.token,
+    userId: input.userId,
+    platform: input.platform,
+    active: true,
+    lastSeenAt: new Date(),
+  })
+}
+```
+
+When enqueueing a notification, attach a deterministic `jobId` built from the domain event (such as `booking-confirmed:${bookingId}`) and deduplicate tokens right before building the multicast batch.
+
+```ts
+import { Queue } from 'bullmq'
+
+const connection = { host: '127.0.0.1', port: 6379 }
+const notifyQueue = new Queue('push-notifications', { connection })
+
+export async function enqueueUserNotification(payload: {
+  eventId: string
+  userIds: string[]
+  title: string
+  body: string
+  data?: Record<string, string>
+}) {
+  const uniqueUsers = [...new Set(payload.userIds)].sort()
+
+  await notifyQueue.add(
+    'send-push',
+    { ...payload, userIds: uniqueUsers },
+    {
+      jobId: `push-${payload.eventId}`,
+      attempts: 5,
+      backoff: { type: 'exponential', delay: 3000 },
+      removeOnComplete: { age: 24 * 3600 },
+      removeOnFail: { age: 7 * 24 * 3600 },
+    },
+  )
+}
+```
+
+## Separating permanent token failures from retryable errors
+
+The biggest reliability improvement in FCM workers is classifying every error in `sendEachForMulticast` instead of failing the whole batch blindly.
+
+<Flow steps="Load active tokens | Deduplicate and exclude sent | Send multicast batch | Prune dead tokens | Retry transient only" caption="Only transient network or rate-limit errors trigger another retry—never dead device tokens." />
+
+```ts
+import { Worker } from 'bullmq'
+
+const PERMANENT_FCM_ERRORS = new Set([
+  'messaging/registration-token-not-registered',
+  'messaging/invalid-registration-token',
+  'messaging/mismatched-credential',
+])
+
+const RETRYABLE_FCM_ERRORS = new Set([
+  'messaging/unavailable',
+  'messaging/internal-error',
+  'messaging/server-unavailable',
+  'messaging/quota-exceeded',
+])
+
+new Worker(
+  'push-notifications',
+  async (job) => {
+    const { eventId, userIds, title, body, data } = job.data
+
+    // Skip tokens that already received this exact eventId in an earlier attempt.
+    const candidates = await deviceTokens.findPendingForEvent(eventId, userIds)
+    const uniqueTokens = [...new Set(candidates.map((row) => row.token))]
+
+    if (uniqueTokens.length === 0) return { delivered: 0, skipped: true }
+
+    const response = await fcm.sendEachForMulticast({
+      tokens: uniqueTokens,
+      notification: { title, body },
+      data,
+    })
+
+    const delivered: string[] = []
+    const deadTokens: string[] = []
+    const retryableTokens: string[] = []
+
+    response.responses.forEach((item, index) => {
+      const token = uniqueTokens[index]
+      if (item.success) {
+        delivered.push(token)
+        return
+      }
+      const code = item.error?.code ?? ''
+      if (PERMANENT_FCM_ERRORS.has(code)) {
+        deadTokens.push(token)
+      } else if (RETRYABLE_FCM_ERRORS.has(code) || !code) {
+        retryableTokens.push(token)
+      }
+    })
+
+    await Promise.all([
+      delivered.length ? deliveries.markDelivered(eventId, delivered) : undefined,
+      deadTokens.length ? deviceTokens.deactivateMany(deadTokens) : undefined,
+    ])
+
+    if (retryableTokens.length > 0) {
+      throw new Error(`${retryableTokens.length} push deliveries failed transiently`)
+    }
+
+    return { delivered: delivered.length, pruned: deadTokens.length }
+  },
+  { connection, concurrency: 5 },
+)
+```
+
+Notice what happens on retry:
+
+- Tokens in `delivered` were recorded in `deliveries.markDelivered(eventId, delivered)`, so `findPendingForEvent` excludes them on the next run. Nobody gets a duplicate push.
+- Tokens in `deadTokens` were marked `active: false`, so they never clutter future sends.
+- Only `retryableTokens` remain pending when the worker throws for exponential backoff.
+
+## Tracking per-recipient delivery without bloating primary tables
+
+For campaigns or auditability, record each recipient outcome in a small delivery-log table keyed by `(event_id, token_hash)` or `(event_id, user_id)` with a retention policy.
+
+| Error type | FCM code example | Worker action | Retry? |
+| --- | --- | --- | --- |
+| Token expired / uninstalled | `messaging/registration-token-not-registered` | Mark token inactive in DB | No |
+| Malformed token | `messaging/invalid-registration-token` | Remove or deactivate token | No |
+| Provider rate limit / outage | `messaging/unavailable`, `quota-exceeded` | Throw for exponential backoff | Yes |
+| Already recorded in delivery log | — | Skip before calling FCM | No |
+
+## Common mistakes
+
+- **Throwing on partial failure without recording successes first.** If 490 out of 500 tokens succeeded and 10 timed out, throwing without saving the 490 successes sends duplicates to 490 users on retry.
+- **Not handling multi-account sign-out on shared devices.** If User A signs out and User B logs in on the same phone, the same FCM token now belongs to User B. Upserting by `token` and reassigning `userId` prevents User A’s alerts from appearing on User B’s screen.
+- **Storing notification payloads inside Redis indefinitely.** Always configure `removeOnComplete` and `removeOnFail` ages in BullMQ and keep large rich metadata in your database.
+
+## Conclusion
+
+Reliable push notifications depend on separating business commits from delivery, treating device tokens as ephemeral state that must be deduplicated and pruned on permanent FCM errors, and tracking per-recipient outcomes before retrying transient failures.
+
+For more on safe background execution and locking patterns that prevent duplicate writes under concurrency, see [data model design in the AI era](/blog/data-model-design-ai-era-snapshots-locking/) and [DNS verification with bounded background polling](/blog/dns-verification-caching-and-background-polling/).
+
+## References
+
+- [Firebase Cloud Messaging: Send messages to multiple devices](https://firebase.google.com/docs/cloud-messaging/send-message#send-messages-to-multiple-devices)
+- [Firebase Cloud Messaging Error Codes](https://firebase.google.com/docs/cloud-messaging/error-codes)
+- [BullMQ: Retrying failing jobs](https://docs.bullmq.io/guide/retrying-failing-jobs)
+

@@ -1,0 +1,182 @@
+---
+title: 'ClickHouse Alongside MongoDB: High-Velocity Events, Counts and Revenue Analytics'
+slug: clickhouse-alongside-mongodb-analytics
+description: Why MongoDB struggles with continuous time-series events and revenue aggregations, and how ClickHouse brings columnar compression, TTLs, and fast analytics.
+publishedAt: '2026-12-31'
+author: Nilesh Patil
+category: System Design
+tags:
+- ClickHouse
+- MongoDB
+- Analytics
+- OLAP
+- Data Engineering
+coverImage: /images/blog/blog-clickhouse-v2.webp
+coverAlt: Dark engineering card with ClickHouse, MongoDB, and Typesense icons, OLAP pipeline, and MergeTree SQL schema
+featured: false
+draft: false
+---
+MongoDB is great at storing application entities—users, products, orders, and configuration documents. Problems start when you ask that same operational database to absorb continuous streams of time-stamped events (likes, impressions, clicks, heartbeats) while simultaneously running dashboard math, rolling counts, and revenue calculations.
+
+At high write rates, analytical aggregations compete with live user traffic for memory, disk I/O, and CPU. That is where **ClickHouse** earns its place alongside MongoDB—not as a replacement, and not as a search engine, but as a dedicated columnar OLAP store.
+
+## Why MongoDB hits a wall on continuous counts and dashboards
+
+Imagine tracking high-frequency engagement—likes added and removed, page views, funnel events, and daily revenue breakdowns across thousands of items and time windows.
+
+- **Row/document storage reads too much data.** To sum revenue or count events across 90 days in a document store, the engine reads entire BSON documents (or wide index entries) off disk even when you only need `amount` and `created_at`.
+- **Contention hurts checkout and writes.** Long `$group` and `$facet` aggregation pipelines push operational working sets out of RAM.
+- **Unbounded time-series growth is expensive.** Keeping billions of granular events in transactional collections bloats storage and slows backups, even with basic TTL indexes that delete one document at a time.
+
+<Callout title="ClickHouse vs Typesense: different tools for different jobs">
+People sometimes confuse analytical databases with search engines. **ClickHouse** is an OLAP database built for fast scans, math, time-series rollups, and revenue calculations. **Typesense** is a search engine built for typo-tolerant text search and instant faceted filtering. They complement each other rather than replacing one another.
+</Callout>
+
+## What makes ClickHouse fast for analytics
+
+ClickHouse flips storage layout from rows/documents to **columns**:
+
+1. **Columnar compression.** Similar values sit next to each other on disk, so timestamps, enums, and numeric metrics compress aggressively (often 5x–15x smaller than document storage).
+2. **Primary sorting keys (`ORDER BY`).** In `MergeTree`, data is physically sorted on disk by your primary query dimensions—such as `(tenant_id, event_type, toDate(occurred_at))`—making range scans nearly instantaneous.
+3. **Native `TTL` lifecycle.** ClickHouse can automatically expire raw events after 90 days—or roll them up into coarser summaries—during background merges without hammering live writes.
+4. **Vectorized math execution.** Aggregations (`sum`, `uniqExact`, `quantile`, revenue deltas) execute in tight CPU-cache-friendly batches across millions of rows per second.
+
+## Architecture overview
+
+MongoDB stays the transactional source of truth. High-velocity events and state transitions flow asynchronously (buffered or via a queue) into ClickHouse, while search indexes sync separately to Typesense.
+
+<Diagram
+  title="MongoDB + ClickHouse analytics pipeline"
+  nodes='[{"id":"app","layer":"interface","label":"Dashboards and UI","detail":"Revenue and metric views"},{"id":"api","layer":"services","label":"Ingest and query API","detail":"Buffered writes and OLAP reads"},{"id":"mongo","layer":"data","label":"MongoDB (OLTP)","detail":"Source of truth entities"},{"id":"ch","layer":"data","label":"ClickHouse (OLAP)","detail":"MergeTree events and rollups"},{"id":"search","layer":"infrastructure","label":"Typesense","detail":"Full-text and facet search"}]'
+  edges='[{"from":"app","to":"api","via":"Events and dashboard queries"},{"from":"api","to":"mongo","via":"Transactional CRUD"},{"from":"api","to":"ch","via":"Batched inserts and aggregations"},{"from":"mongo","to":"search","via":"Search index sync"}]'
+/>
+
+## Modeling likes, activity streams and revenue in ClickHouse
+
+For continuous counters like likes (added and removed) or time-windowed revenue metrics, avoid `UPDATE`/`DELETE` mutations row by row. Instead, append signed deltas (`+1` / `-1`, or positive/negative revenue adjustments) into a `MergeTree` or `SummingMergeTree` table with a clean `TTL`.
+
+```sql
+CREATE TABLE engagement_events
+(
+  tenant_id    LowCardinality(String),
+  entity_id    String,
+  user_id      String,
+  event_type   LowCardinality(String), -- 'like' | 'view' | 'conversion'
+  delta        Int8,                   -- +1 on add, -1 on remove
+  amount_cents Int64 DEFAULT 0,
+  occurred_at  DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(occurred_at)
+ORDER BY (tenant_id, event_type, entity_id, occurred_at)
+TTL toDateTime(occurred_at) + INTERVAL 180 DAY DELETE
+SETTINGS index_granularity = 8192;
+```
+
+For fast dashboard reads that do not scan raw events every time, pair the raw table with a **Materialized View** writing into a `SummingMergeTree` rollup table:
+
+```sql
+CREATE TABLE daily_entity_metrics
+(
+  tenant_id      LowCardinality(String),
+  entity_id      String,
+  day            Date,
+  likes_net      Int64,
+  views_total    Int64,
+  revenue_cents  Int64
+)
+ENGINE = SummingMergeTree
+ORDER BY (tenant_id, day, entity_id);
+
+CREATE MATERIALIZED VIEW daily_entity_metrics_mv
+TO daily_entity_metrics AS
+SELECT
+  tenant_id,
+  entity_id,
+  toDate(occurred_at) AS day,
+  sumIf(delta, event_type = 'like') AS likes_net,
+  sumIf(delta, event_type = 'view') AS views_total,
+  sumIf(amount_cents, event_type = 'conversion') AS revenue_cents
+FROM engagement_events
+GROUP BY tenant_id, entity_id, day;
+```
+
+## Batching inserts safely from Node.js
+
+ClickHouse is optimized for **batches**, not thousands of single-row `INSERT` requests per second. Small single-row inserts create too many data parts and trigger the classic `Too many parts` error. Buffer events in memory (or consume batches from a queue) and flush by size or timer, or use ClickHouse async inserts.
+
+```ts
+import { createClient } from '@clickhouse/client'
+
+const clickhouse = createClient({
+  url: process.env.CLICKHOUSE_URL ?? 'http://localhost:8123',
+  database: 'analytics',
+})
+
+interface EngagementEvent {
+  tenant_id: string
+  entity_id: string
+  user_id: string
+  event_type: 'like' | 'view' | 'conversion'
+  delta: 1 | -1
+  amount_cents: number
+  occurred_at: string
+}
+
+const buffer: EngagementEvent[] = []
+const MAX_BATCH = 500
+let flushTimer: NodeJS.Timeout | undefined
+
+export async function flushEvents() {
+  if (buffer.length === 0) return
+  const batch = buffer.splice(0, buffer.length)
+
+  await clickhouse.insert({
+    table: 'engagement_events',
+    values: batch,
+    format: 'JSONEachRow',
+  })
+}
+
+export function trackEvent(event: EngagementEvent) {
+  buffer.push(event)
+  if (buffer.length >= MAX_BATCH) {
+    void flushEvents()
+    return
+  }
+  flushTimer ??= setTimeout(() => {
+    flushTimer = undefined
+    void flushEvents()
+  }, 1500)
+}
+```
+
+<Flow steps="App emits event | Buffer in worker | Batch insert into MergeTree | Materialized view sums | Sub-50ms dashboard query" caption="Batching writes keeps ClickHouse merges healthy while materialized views make dashboard math instant." />
+
+## Choosing between MongoDB, ClickHouse and Typesense
+
+| Workload | Best tool | Why |
+| --- | --- | --- |
+| User accounts, orders, transactional state | MongoDB / PostgreSQL | Point lookups, ACID updates, source of truth |
+| High-velocity counts, time-series, revenue math | ClickHouse | Columnar compression, TTL, vectorized aggregations |
+| Typo-tolerant search, faceted filters, instant UI | Typesense | Inverted index, prefix & typo matching |
+
+## Common mistakes
+
+- **Sending one HTTP `INSERT` per click.** Always batch in the worker or enable `async_insert` in ClickHouse; otherwise background merges fall behind.
+- **Picking the wrong `ORDER BY` key.** Put low-cardinality filter columns (like `tenant_id` and `event_type`) before high-cardinality IDs and timestamps.
+- **Using ClickHouse for transactional point updates.** ClickHouse is built for append-only analytical streams and rollups, not single-row CRUD workflows.
+
+## Conclusion
+
+Pairing MongoDB with ClickHouse lets each database do what it was designed for. MongoDB owns transactional state cleanly, while ClickHouse absorbs high-frequency time-series events, compresses historical data with native TTLs, and computes revenue and engagement metrics in milliseconds.
+
+For the search side of the same architecture—keeping discovery fast and typo-tolerant without overloading MongoDB—read [syncing MongoDB to Typesense for search](/blog/syncing-mongodb-to-typesense-search/).
+
+## References
+
+- [ClickHouse MergeTree Table Engine](https://clickhouse.com/docs/en/engines/table-engines/mergetree-family/mergetree)
+- [ClickHouse TTL for Columns and Tables](https://clickhouse.com/docs/en/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl)
+- [ClickHouse Materialized Views](https://clickhouse.com/docs/en/guides/developer/cascading-materialized-views)
+- [ClickHouse JS Client](https://clickhouse.com/docs/en/integrations/javascript)
+

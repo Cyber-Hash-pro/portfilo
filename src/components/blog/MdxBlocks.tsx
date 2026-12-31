@@ -1,4 +1,54 @@
 import { Info } from 'lucide-react'
+import { ArchitectureDiagram } from '@/components/projects/ArchitectureDiagram'
+import type { Architecture } from '@/types/content'
+
+export function Diagram({
+  title,
+  nodes,
+  edges,
+}: {
+  title: string
+  nodes: string | Architecture['nodes']
+  edges: string | Architecture['edges']
+}) {
+  const parsedNodes = typeof nodes === 'string' ? (JSON.parse(nodes) as Architecture['nodes']) : nodes
+  const parsedEdges = typeof edges === 'string' ? (JSON.parse(edges) as Architecture['edges']) : edges
+  return <ArchitectureDiagram architecture={{ nodes: parsedNodes, edges: parsedEdges }} title={title} />
+}
+
+/** Responsive 16:9 video frame supporting YouTube, Loom, Trupeer, Vimeo, or direct MP4 URLs. */
+export function Video({ src, title = 'Walkthrough video', caption }: { src: string; title?: string; caption?: string }) {
+  const isDirectVideo = /\.(mp4|webm|ogg)(\?.*)?$/i.test(src)
+  const embedSrc = src.includes('youtube.com/watch')
+    ? src.replace('youtube.com/watch?v=', 'youtube.com/embed/').split('&')[0]
+    : src.includes('youtu.be/')
+      ? src.replace('youtu.be/', 'youtube.com/embed/').split('?')[0]
+      : src.includes('loom.com/share/')
+        ? src.replace('loom.com/share/', 'loom.com/embed/')
+        : src
+
+  return (
+    <figure className="not-prose overflow-hidden rounded-base border border-line-strong bg-bg-2">
+      <div className="aspect-video w-full bg-black">
+        {isDirectVideo ? (
+          <video controls preload="metadata" className="size-full object-cover" aria-label={title}>
+            <source src={src} />
+          </video>
+        ) : (
+          <iframe
+            src={embedSrc}
+            title={title}
+            loading="lazy"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowFullScreen
+            className="size-full border-0"
+          />
+        )}
+      </div>
+      {caption && <figcaption className="border-t border-line px-4 py-3 text-sm text-text-2">{caption}</figcaption>}
+    </figure>
+  )
+}
 
 export function Callout({ title, children }: { title: string; children: React.ReactNode }) {
   return (
