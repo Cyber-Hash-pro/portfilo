@@ -11,4 +11,6 @@ coverage/
 public/og/
 public/search-index.json
 public/rss.xml
+public/llms.txt
+public/llms-full.txt
 artwork-src/

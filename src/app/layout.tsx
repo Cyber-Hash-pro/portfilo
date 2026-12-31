@@ -54,6 +54,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" data-theme="dark" suppressHydrationWarning className={`${bricolage.variable} ${geist.variable} ${geistMono.variable}`}>
       <head>
+        <link rel="alternate" type="text/plain" href="/llms.txt" title="LLMs.txt Index" />
+        <link rel="alternate" type="text/plain" href="/llms-full.txt" title="LLMs Full Portfolio Context" />
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body id="top" suppressHydrationWarning>

@@ -1,7 +1,8 @@
 export const profile = {
   name: 'Nilesh Patil',
   initials: 'NP',
-  title: 'Full-Stack & Backend Software Engineer',
+  title: 'Full-Stack, Backend & Forward-Deployed Engineer',
+  targetRoles: ['Full-Stack Engineer', 'Backend Engineer', 'Forward-Deployed Engineer', 'AI Systems Engineer'],
   currentRole: 'Software Development Engineer (Part-time)',
   employer: 'Creuto Cloud Private Limited',
   email: 'np103177@gmail.com',
