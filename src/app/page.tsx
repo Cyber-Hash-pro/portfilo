@@ -19,9 +19,9 @@ import { getFeaturedProjects, getProjects } from '@/lib/projects'
 import { homeData } from '@/lib/structured-data'
 
 export const metadata = pageMetadata({
-  title: `${profile.name}, Full-Stack Developer | Backend and AI Systems`,
+  title: `${profile.name}, ${profile.title}`,
   description:
-    'Nilesh Patil builds NestJS and Node.js services, event-driven systems, LLM agents and React interfaces. See his projects, experience and technical writing.',
+    'Nilesh Patil is a Full-Stack, Backend and Forward-Deployed Engineer building NestJS/Node.js services, event-driven systems, LLM agents and React interfaces.',
   path: '/',
 })
 

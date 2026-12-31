@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { Mail, Phone } from 'lucide-react'
+import { CalendarDays, Mail, Phone } from 'lucide-react'
 import { profile, resume } from '@content/profile/profile'
 import { socialLinks } from '@content/profile/social-links'
 import { HeroStage } from '@/components/three/HeroStage'
@@ -48,6 +48,15 @@ export function Hero({ projects }: { projects: Project[] }) {
             >
               <Mail aria-hidden size={17} className="shrink-0 text-accent" />
               <span>{profile.email}</span>
+            </a>
+            <a
+              href={socialLinks.calendar.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-11 items-center gap-2.5 rounded-base border border-line-strong bg-surface px-4 py-2 font-medium text-text transition-colors duration-200 hover:border-accent hover:text-accent"
+            >
+              <CalendarDays aria-hidden size={17} className="shrink-0 text-accent" />
+              <span>Book 15-min call</span>
             </a>
           </div>
           <ul className="enter mt-3 flex flex-wrap items-center gap-x-6" style={delay(260)}>

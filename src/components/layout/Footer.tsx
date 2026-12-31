@@ -35,6 +35,7 @@ export function Footer() {
             <li><a href={socialLinks.instagram.href} className={link} target="_blank" rel="noopener noreferrer">Instagram</a></li>
             <li><a href={resume.file} className={link} target="_blank" rel="noopener">Resume (PDF)</a></li>
             <li><a href="/rss.xml" className={link}>RSS feed</a></li>
+            <li><a href="/llms-full.txt" className={link}>LLMs context</a></li>
           </ul>
         </div>
         <div className="mt-10 flex flex-wrap items-center justify-between gap-4 border-t border-line py-4 text-[0.9375rem] text-text-2">
