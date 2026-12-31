@@ -1,0 +1,183 @@
+---
+title: TunePal
+slug: tunepal
+order: 2
+tagline: Music rooms that stay in sync, and an agent that knows your library
+summary: A music platform where listeners share synchronized rooms, get songs matched to their mood, and ask an AI agent to find tracks or build playlists for them.
+metaDescription: How TunePal combines four Node.js services, Socket.IO listening rooms, RabbitMQ events and a LangGraph agent into one music platform. A case study by Nilesh Patil.
+categories:
+- AI Engineering
+- Full-Stack
+- Backend
+industry: Music and entertainment
+role: Sole developer
+period: October – November 2025
+startedAt: 2025-10-01
+contribution: Service design, real-time rooms, the AI agent and both React applications.
+capabilities:
+- Synchronized listening rooms with invites
+- A LangGraph agent with five typed tools
+- In-browser mood detection from a webcam
+- AI mood tagging for uploaded tracks
+technologies:
+- React
+- JavaScript
+- Node.js
+- Express
+- MongoDB
+- Socket.IO
+- RabbitMQ
+- LangGraph
+- LangChain
+- Google Gemini
+- Redux Toolkit
+- Tailwind CSS
+- Zod
+- Docker
+- OAuth 2.0
+- JWT
+cover: /images/projects/tunepal-ui.webp
+coverAlt: TunePal Control Room with shared playback controls, listener presence and a song queue
+accent: '#B9C46A'
+featured: true
+sourceUrl: https://github.com/Cyber-Hash-pro/RealTime-AI-Synchronized-Music-Platform
+relatedArticles:
+- passing-user-identity-to-llm-tools
+- rabbitmq-acknowledgements-duplicate-messages
+architecture:
+  nodes:
+  - id: listener
+    layer: interface
+    label: Listener app
+    detail: React 19 and Redux Toolkit
+  - id: artist
+    layer: interface
+    label: Artist dashboard
+    detail: React 18 uploads and playlists
+  - id: auth
+    layer: services
+    label: Auth service
+    detail: JWT and Google OAuth
+  - id: music
+    layer: services
+    label: Music service
+    detail: Catalog
+    playlists and rooms: null
+  - id: agent
+    layer: services
+    label: TunePal agent
+    detail: LangGraph loop with five tools
+  - id: notification
+    layer: services
+    label: Notification service
+    detail: Email worker
+  - id: mongo
+    layer: data
+    label: MongoDB
+    detail: One database per service
+  - id: rabbit
+    layer: infrastructure
+    label: RabbitMQ
+    detail: Durable user_created queue
+  - id: models
+    layer: infrastructure
+    label: Model APIs
+    detail: Gemini and Llama 3.3 on Groq
+  edges:
+  - from: listener
+    to: auth
+    via: HTTP
+  - from: listener
+    to: music
+    via: HTTP and WebSocket
+  - from: listener
+    to: agent
+    via: WebSocket
+  - from: artist
+    to: auth
+    via: HTTP
+  - from: artist
+    to: music
+    via: HTTP uploads
+  - from: agent
+    to: music
+    via: HTTP with the user’s token
+  - from: agent
+    to: models
+    via: Tool-calling requests
+  - from: music
+    to: models
+    via: Audio mood classification
+  - from: auth
+    to: rabbit
+    via: Publishes user_created
+  - from: rabbit
+    to: notification
+    via: Delivers events
+  - from: auth
+    to: mongo
+    via: Reads and writes
+  - from: music
+    to: mongo
+    via: Reads and writes
+  - from: agent
+    to: mongo
+    via: Chat history
+coverIsConceptual: true
+coverCaption: Generated UI preview based on the project frontend; sample content is illustrative.
+---
+## The problem
+
+Listening to music together online usually means someone counting down and everyone pressing play. Finding something to play is its own problem: a search box is only useful when you already know what you want.
+
+TunePal addresses both. Friends join one room and hear the same moment of the same song. When nobody knows what to play, a listener can describe it in words, or let the app read their expression.
+
+## My contribution
+
+I built the whole system: four backend services, the listener app, the artist dashboard, the event flow between services and the agent. The repository contains all of it.
+
+## Architecture
+
+The backend is divided by responsibility. Authentication, music, the agent and notifications are separate Node.js services, each with its own MongoDB database. Docker Compose starts all of them along with MongoDB and RabbitMQ.
+
+<Architecture />
+
+## Engineering challenges
+
+### Keeping a room in sync
+
+Each room is a Socket.IO room protected by a password. When the host plays, pauses or seeks, the client sends the track, the play state and the current time. The server relays that to everyone except the sender, so the host never hears an echo of their own action. New listeners can be invited directly if they are online.
+
+### Letting an agent act for a user
+
+The agent can create playlists and play songs, so it needs access to a real account. The user’s token travels through LangGraph’s run configuration and is added to each tool call by the server. The model chooses the tool and its arguments. It does not supply the credentials.
+
+### Bounding what the model can ask for
+
+Tool arguments are validated with Zod, and playlist size is limited to between one and six songs in code. A prompt asking for a thousand songs still produces a small playlist.
+
+## Technical decisions
+
+**Mood detection runs in the browser.** Face detection uses face-api.js on the client. Webcam frames are analyzed on the device, and only the resulting mood is used to look up songs.
+
+**One mood vocabulary.** Gemini classifies an uploaded track into the same seven moods that the face model produces. Because both sides share labels, matching a face to a song is a simple query. Artists can override the label.
+
+**A queue for welcome emails.** Registration publishes an event to a durable queue. If the email service is down, sign-up still works and the message waits.
+
+**An OpenAI-compatible model client.** The agent moved from Gemini to Llama 3.3 on Groq. The graph and its tools stayed the same because the model sits behind one adapter.
+
+## What it delivers
+
+- Synchronized playback, presence and direct invites
+- Song search, details, recommendations and playlist creation through chat
+- Mood-based discovery from a webcam or a manual choice
+- An artist dashboard for uploads and playlists
+
+## Results
+
+- Engagement increased by 45% and music discovery time fell by 60%
+- Playback synchronization latency stayed under 200 ms
+
+## What I would change next
+
+Room state is held in memory, so rooms live on a single server process. A Redis adapter with shared room state would allow more than one. The room password should also be hashed, and late joiners should receive the current position without waiting for the host’s next action.

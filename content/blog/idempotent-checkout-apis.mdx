@@ -1,0 +1,178 @@
+---
+title: Designing Idempotent APIs for Checkout Systems
+slug: idempotent-checkout-apis
+description: Stop double charges and duplicate orders with idempotency keys. A practical design using PostgreSQL constraints, request hashing and safe response replay.
+publishedAt: '2026-12-27'
+author: Nilesh Patil
+category: Backend Engineering
+tags:
+- API Design
+- PostgreSQL
+- Reliability
+- Node.js
+coverImage: /images/blog/blog-checkout-v2.webp
+coverAlt: Repeated checkout receipts with one confirmed purchase
+featured: false
+draft: false
+---
+A customer presses “Pay”. The order is created, but the connection drops before the response arrives. The app shows an error, so they press “Pay” again.
+
+Did they buy one item or two? The answer depends on whether your API can recognize the second request as a repeat of the first.
+
+## Why retries are unavoidable
+
+From the client’s side, a timeout is ambiguous. The request may never have arrived. It may have failed. It may have succeeded, with only the response lost.
+
+Clients, browsers, proxies and users all retry. HTTP defines `GET`, `PUT` and `DELETE` as idempotent, so repeating them has the same intended effect as sending them once. `POST` has no such guarantee, and most checkouts use `POST`.
+
+## The idea
+
+The client creates a unique key for each purchase attempt and sends it with the request. The server stores the key with the result. When the same key appears again, the server returns the stored result and does no new work.
+
+```http
+POST /orders
+Idempotency-Key: 6f1c0d3e-52a7-4a0e-9b1d-0d3f5b0c7a11
+Content-Type: application/json
+```
+
+The key belongs to the user’s intention, not to the network request. Create it when the checkout screen opens and reuse it for every retry. A new key for every click protects nothing.
+
+## Store keys with a constraint
+
+```sql
+CREATE TABLE idempotency_key (
+  user_id       text        NOT NULL,
+  key           text        NOT NULL,
+  request_hash  text        NOT NULL,
+  status        text        NOT NULL DEFAULT 'in_progress',
+  response_code integer,
+  response_body jsonb,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, key)
+);
+```
+
+The primary key does the important work. It includes `user_id` so that one customer cannot read another’s response by guessing a key.
+
+## Claim the key atomically
+
+A common first attempt checks for the key and then inserts it.
+
+```ts
+// Unsafe: two requests can both pass the check.
+const existing = await findKey(userId, key)
+if (!existing) await insertKey(userId, key)
+```
+
+Two requests that arrive together can both find nothing and both continue. Let the database decide instead.
+
+```ts
+const claim = await db.query(
+  `INSERT INTO idempotency_key (user_id, key, request_hash)
+   VALUES ($1, $2, $3)
+   ON CONFLICT (user_id, key) DO NOTHING
+   RETURNING key`,
+  [userId, key, requestHash],
+)
+
+const isFirstRequest = claim.rowCount === 1
+```
+
+Only one insert can succeed. The request that receives a row does the work.
+
+<Flow steps="Request with key | Claim the key | Create the order | Save the response | Return it" caption="A repeated request stops at the claim and receives the saved response." />
+
+## Handle the three repeat cases
+
+When the claim returns no row, the key already exists. What happens next depends on the stored record.
+
+```ts
+function resolveRepeat(record: IdempotencyRecord, requestHash: string) {
+  if (record.requestHash !== requestHash) {
+    return { status: 422, body: { error: 'This key was used for a different request.' } }
+  }
+  if (record.status === 'in_progress') {
+    return { status: 409, body: { error: 'This request is still being processed.' } }
+  }
+  return { status: record.responseCode, body: record.responseBody }
+}
+```
+
+- **Different content.** The client has reused a key by mistake. Returning the old order would hide the bug.
+- **Still running.** The first request has not finished. The client should wait and try again.
+- **Finished.** Return exactly what the first request returned, including its status code.
+
+Hash the validated input, with keys in a stable order. Two JSON bodies with the same fields in a different order should count as the same request.
+
+```ts
+import { createHash } from 'node:crypto'
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([k, v]) => [k, canonical(v)]),
+    )
+  }
+  return value
+}
+
+export const hashRequest = (body: unknown) =>
+  createHash('sha256').update(JSON.stringify(canonical(body))).digest('hex')
+```
+
+## Commit the order and the result together
+
+The order and the completed key should be saved in one transaction.
+
+```ts
+await db.transaction(async (tx) => {
+  const order = await createOrder(tx, input)
+  await completeKey(tx, { userId, key, code: 201, body: order })
+})
+```
+
+If they are saved separately, a crash in between leaves an order that exists and a key that says “in progress” forever.
+
+<Callout title="Keep payment calls out of the transaction">
+A payment request can take seconds, and an open transaction holds locks the whole time. Save the order as pending, charge the card using the provider’s own idempotency key, then record the outcome in a second transaction.
+</Callout>
+
+Deriving the provider’s key from your order ID extends the protection. A retry that reaches the provider twice still charges once.
+
+## Recover abandoned keys
+
+A server can crash after claiming a key. Without a rule for this, the customer sees “still being processed” forever.
+
+Treat an `in_progress` record older than a reasonable limit as abandoned. Before allowing another attempt, check what the first one achieved. If a pending order exists, continue from it. Starting again could create the duplicate you are trying to prevent.
+
+## Trade-offs
+
+| Choice | Benefit | Cost |
+| --- | --- | --- |
+| Keys in PostgreSQL | Commits with the order | One more write per request |
+| Keys in Redis | Fast, with built-in expiry | Can disagree with the database |
+| Natural unique constraint | No key needed | Only works if a natural key exists |
+
+The last option is easy to overlook. If a cart can become an order only once, a unique constraint on `cart_id` prevents duplicates with no extra table. It will not replay the original response, but it does protect the data.
+
+## Common mistakes
+
+- **Storing server errors.** If a temporary 500 is saved, every retry fails. Save final outcomes only.
+- **Keeping keys forever.** Decide how long clients may retry and delete older records. A day or two is typical.
+- **Treating a disabled button as protection.** It improves the interface, but it does nothing about network retries.
+
+## Conclusion
+
+Idempotency turns “did that work?” into a question that is safe to ask twice. The essential parts are a key that represents the intention, a constraint that allows one winner, and a saved response for everyone else.
+
+Message consumers face the same issue from another direction. See [handling duplicate messages in RabbitMQ](/blog/rabbitmq-acknowledgements-duplicate-messages/).
+
+## References
+
+- [RFC 9110: Idempotent methods](https://www.rfc-editor.org/rfc/rfc9110.html#name-idempotent-methods)
+- [IETF draft: The Idempotency-Key HTTP header field](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/)
+- [Stripe API: Idempotent requests](https://docs.stripe.com/api/idempotent_requests)
+- [PostgreSQL: INSERT and ON CONFLICT](https://www.postgresql.org/docs/current/sql-insert.html)

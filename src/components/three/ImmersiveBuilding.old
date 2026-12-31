@@ -1,0 +1,631 @@
+'use client'
+
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Environment, Lightformer, OrbitControls, RoundedBox } from '@react-three/drei'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
+import { profile } from '@content/profile/profile'
+import { socialLinks } from '@content/profile/social-links'
+import { ArrowUpRight, Box, RotateCcw, Route, X } from 'lucide-react'
+import * as THREE from 'three'
+import Link from 'next/link'
+
+const floors = [
+	{
+		id: 'roof',
+		short: 'Identity',
+		title: 'Rooftop',
+		kicker: 'Who I am',
+		body: 'Nilesh Patil — Full-Stack & AI Developer, building systems from interface to infrastructure.',
+	},
+	{
+		id: 'interface',
+		short: 'Interface',
+		title: 'Interface',
+		kicker: 'Frontend',
+		body: 'React and Next.js interfaces with TypeScript, responsive layouts and accessible interactions.',
+	},
+	{
+		id: 'services',
+		short: 'Services',
+		title: 'Services & experience',
+		kicker: 'Backend',
+		body: 'Current work at Creuto Cloud includes multi-tenant CRM, notifications and event-driven services.',
+	},
+	{
+		id: 'projects',
+		short: 'Projects',
+		title: 'Project floor',
+		kicker: 'Selected work',
+		body: 'TunePal, Mino, Cyber-AI and the Product Data Explorer demonstrate real-time, AI and full-stack engineering.',
+	},
+	{
+		id: 'data',
+		short: 'Data',
+		title: 'Data systems',
+		kicker: 'Storage & search',
+		body: 'MongoDB, PostgreSQL, ClickHouse, Redis and vector retrieval for application and analytics workloads.',
+	},
+	{
+		id: 'infrastructure',
+		short: 'Infrastructure',
+		title: 'Infrastructure',
+		kicker: 'Delivery',
+		body: 'Docker, AWS, RabbitMQ, GitHub Actions and structured monitoring support deployment and recovery.',
+	},
+	{
+		id: 'foundation',
+		short: 'Foundation',
+		title: 'Foundation',
+		kicker: 'Education',
+		body: 'B.Tech in Computer Science and Engineering at G H Raisoni College of Engineering and Management.',
+	},
+]
+
+const cameraTargets = [
+	{ pos: [7.5, 11.5, 13.5], look: [0, 8.2, 0] },
+	{ pos: [7.2, 8.8, 11.5], look: [0, 6.3, 0] },
+	{ pos: [7.2, 6.6, 10.8], look: [0, 4.1, 0] },
+	{ pos: [8.2, 4.5, 10.5], look: [0, 2.1, 0] },
+	{ pos: [7.2, 2.6, 10.2], look: [0, 0, 0] },
+	{ pos: [7.2, 0.6, 9.8], look: [0, -2.1, 0] },
+	{ pos: [6.8, -1.2, 9.2], look: [0, -4.2, 0] },
+]
+
+function CameraJourney({ floor, tracing, zoom }: { floor: number; tracing: boolean; zoom: number }) {
+	const { camera } = useThree()
+	const target = useRef(new THREE.Vector3())
+	const look = useRef(new THREE.Vector3())
+
+	useFrame((_, delta) => {
+		const entry = cameraTargets[floor]
+		const traceOffset = tracing ? Math.sin(performance.now() * 0.0018) * 0.25 : 0
+		const position = new THREE.Vector3(entry.pos[0] * zoom, entry.pos[1] + traceOffset, entry.pos[2] * zoom)
+		const lookAt = new THREE.Vector3(entry.look[0], entry.look[1], entry.look[2])
+		target.current.lerp(position, 1 - Math.pow(0.001, delta))
+		look.current.lerp(lookAt, 1 - Math.pow(0.001, delta))
+		camera.position.copy(target.current)
+		camera.lookAt(look.current)
+	})
+	return null
+}
+
+function RequestTrace({ active }: { active: boolean }) {
+	const pulse = useRef<THREE.Mesh>(null)
+	const points = useMemo(
+		() => [
+			new THREE.Vector3(-2.6, 6.1, 0),
+			new THREE.Vector3(-1.2, 4.2, 0),
+			new THREE.Vector3(1.2, 2.1, 0),
+			new THREE.Vector3(2.5, 0.1, 0),
+			new THREE.Vector3(1.2, -2.1, 0),
+		],
+		[]
+	)
+	useFrame(({ clock }) => {
+		if (!pulse.current) return
+		if (!active) {
+			pulse.current.visible = false
+			return
+		}
+		pulse.current.visible = true
+		const progress = (clock.elapsedTime * 0.18) % 1
+		const scaled = progress * (points.length - 1)
+		const index = Math.min(points.length - 2, Math.floor(scaled))
+		pulse.current.position.lerpVectors(points[index], points[index + 1], scaled - index)
+	})
+	return (
+		<mesh ref={pulse} visible={false}>
+			<sphereGeometry args={[0.09, 16, 16]} />
+			<meshStandardMaterial color="#fff0df" emissive="#ff7139" emissiveIntensity={5} toneMapped={false} />
+		</mesh>
+	)
+}
+
+function Building({ floor, tracing }: { floor: number; tracing: boolean }) {
+	const root = useRef<THREE.Group>(null)
+	const yPositions = [8.4, 6.2, 4.0, 1.8, -0.4, -2.6, -4.8]
+
+	useFrame((state) => {
+		if (!root.current) return
+		root.current.rotation.y = THREE.MathUtils.damp(root.current.rotation.y, -0.48, 3.5, state.clock.getDelta())
+	})
+
+	const Floor = ({ index, y }: { index: number; y: number }) => {
+		const active = index === floor
+		return (
+			<group position={[0, y, 0]}>
+				<RoundedBox args={[6.4, 0.32, 4.8]} radius={0.07} smoothness={3}>
+					<meshStandardMaterial
+						color={index === 6 ? '#554b40' : active ? '#505762' : '#30353d'}
+						metalness={0.62}
+						roughness={0.38}
+					/>
+				</RoundedBox>
+				<RoundedBox args={[6.5, 0.09, 4.9]} position={[0, 0.2, 0]} radius={0.04} smoothness={3}>
+					<meshStandardMaterial color="#929aa5" metalness={0.95} roughness={0.24} />
+				</RoundedBox>
+				{[-3.05, 3.05].map((x) =>
+					[-2.25, 2.25].map((z) => (
+						<RoundedBox
+							key={`${x}-${z}`}
+							args={[0.14, 1.65, 0.14]}
+							position={[x, 0.98, z]}
+							radius={0.025}
+							smoothness={2}
+						>
+							<meshStandardMaterial color="#383f49" metalness={0.88} roughness={0.26} />
+						</RoundedBox>
+					))
+				)}
+				{[-2.0, 0, 2.0].map((x) => (
+					<RoundedBox
+						key={x}
+						args={[1.55, 1.05, 0.06]}
+						position={[x, 0.82, -2.38]}
+						radius={0.025}
+						smoothness={2}
+					>
+						<meshPhysicalMaterial
+							color="#64748b"
+							transparent
+							opacity={active ? 0.34 : 0.16}
+							roughness={0.08}
+							transmission={0.1}
+							metalness={0.08}
+						/>
+					</RoundedBox>
+				))}
+				{[-2.35, 2.35].map((z) => (
+					<mesh key={z} position={[0, 1.52, z]}>
+						<boxGeometry args={[5.3, 0.06, 0.06]} />
+						<meshStandardMaterial color="#929aa5" metalness={0.95} roughness={0.2} />
+					</mesh>
+				))}
+				{[-1.8, 0, 1.8].map((x) => (
+					<pointLight
+						key={x}
+						position={[x, 1.42, 0]}
+						intensity={active ? 1.8 : 0.35}
+						distance={2.4}
+						decay={2}
+						color="#ffe6cc"
+					/>
+				))}
+
+				{active && (
+					<group position={[0, 0.36, 0]}>
+						{index === 0 && (
+							<group>
+								<Desk position={[-1.9, 0, 0.25]} cyan />
+								<RoundedBox args={[2.2, 0.16, 0.42]} position={[0, 1.2, -1.95]} radius={0.04} smoothness={3}>
+									<meshStandardMaterial
+										color="#171b20"
+										emissive="#ff7138"
+										emissiveIntensity={0.35}
+									/>
+								</RoundedBox>
+								<mesh position={[1.9, 1.1, 0]}>
+									<cylinderGeometry args={[0.45, 0.55, 0.18, 24]} />
+									<meshStandardMaterial color="#343a43" metalness={0.75} roughness={0.24} />
+								</mesh>
+								<mesh position={[1.9, 1.42, 0]}>
+									<sphereGeometry args={[0.12, 16, 16]} />
+									<meshStandardMaterial
+										color="#ff9b52"
+										emissive="#ff7138"
+										emissiveIntensity={2}
+										toneMapped={false}
+									/>
+								</mesh>
+								<mesh position={[1.9, 1.82, 0]}>
+									<cylinderGeometry args={[0.018, 0.018, 0.8, 12]} />
+									<meshStandardMaterial color="#929aa5" metalness={1} roughness={0.18} />
+								</mesh>
+							</group>
+						)}
+						{index === 1 && (
+							<group>
+								{[-1.8, 0, 1.8].map((x, i) => (
+									<Desk key={x} position={[x, 0, i === 1 ? -0.2 : 0.25]} cyan={i === 1} />
+								))}
+								<RoundedBox args={[1.8, 1.0, 0.08]} position={[0, 1.55, -2.25]} radius={0.06} smoothness={3}>
+									<meshStandardMaterial color="#d9dde2" roughness={0.32} />
+								</RoundedBox>
+							</group>
+						)}
+						{index === 2 && (
+							<group>
+								<ServerRack position={[-2, 0, -0.5]} count={6} />
+								<ServerRack position={[-0.8, 0, -1.15]} count={5} />
+								<ServerRack position={[0.7, 0, -1.15]} count={5} />
+								<Desk position={[1.9, 0, 0.85]} cyan />
+								<RoundedBox args={[1.2, 0.9, 0.08]} position={[1.9, 1.45, -1.8]} radius={0.04} smoothness={2}>
+									<meshStandardMaterial
+										color="#10151b"
+										emissive="#67c8e8"
+										emissiveIntensity={0.18}
+									/>
+								</RoundedBox>
+							</group>
+						)}
+						{index === 3 && (
+							<group>
+								{[-1.9, 0, 1.9].map((x, i) => (
+									<group key={x} position={[x, 0, i === 1 ? -0.35 : 0.45]}>
+										<RoundedBox args={[1.25, 0.16, 0.75]} position={[0, 0.55, 0]} radius={0.06} smoothness={3}>
+											<meshStandardMaterial color="#353b44" metalness={0.7} roughness={0.28} />
+										</RoundedBox>
+										<RoundedBox args={[0.9, 0.72, 0.08]} position={[0, 1.1, -0.3]} radius={0.05} smoothness={3}>
+											<meshStandardMaterial
+												color="#151a20"
+												emissive={i === 1 ? '#67c8e8' : '#ff7138'}
+												emissiveIntensity={0.22}
+											/>
+										</RoundedBox>
+									</group>
+								))}
+								<mesh position={[0, 1.1, 0.85]}>
+									<icosahedronGeometry args={[0.28, 1]} />
+									<meshStandardMaterial
+										color="#ff9b52"
+										emissive="#ff7138"
+										emissiveIntensity={2.4}
+										wireframe
+										toneMapped={false}
+									/>
+								</mesh>
+							</group>
+						)}
+						{index === 4 && (
+							<group>
+								<DatabaseCluster position={[-1.55, 0, -0.15]} />
+								<DatabaseCluster position={[0, 0, -0.15]} />
+								<DatabaseCluster position={[1.55, 0, -0.15]} />
+								<RoundedBox args={[3.6, 0.12, 0.5]} position={[0, 0.34, 1.35]} radius={0.04} smoothness={2}>
+									<meshStandardMaterial color="#252b33" metalness={0.78} roughness={0.24} />
+								</RoundedBox>
+							</group>
+						)}
+						{index === 5 && (
+							<group>
+								{[-2.2, -1.1, 0, 1.1, 2.2].map((x, i) => (
+									<ServerRack key={x} position={[x, 0, i % 2 ? -0.75 : 0.55]} count={4} />
+								))}
+								<RoundedBox args={[1.15, 0.55, 0.35]} position={[0, 0.32, 1.75]} radius={0.08} smoothness={3}>
+									<meshStandardMaterial color="#343b44" metalness={0.72} roughness={0.26} />
+								</RoundedBox>
+							</group>
+						)}
+						{index === 6 && (
+							<group>
+								<RoundedBox args={[5.7, 0.22, 4.1]} position={[0, 0.1, 0]} radius={0.08} smoothness={3}>
+									<meshStandardMaterial color="#554b40" roughness={0.72} />
+								</RoundedBox>
+								{[-1.7, 0, 1.7].map((x) => <Desk key={x} position={[x, 0.22, 0.1]} />)}
+								<RoundedBox args={[2.4, 1.55, 0.12]} position={[0, 1.42, -1.95]} radius={0.04} smoothness={2}>
+									<meshStandardMaterial color="#d7d1c7" roughness={0.68} />
+								</RoundedBox>
+							</group>
+						)}
+					</group>
+				)}
+			</group>
+		</group>
+	}
+
+	return (
+		<group ref={root}>
+			{yPositions.map((y, index) => (
+				<Floor key={floors[index].id} y={y} index={index} />
+			))}
+			<group position={[0, 9.45, 0]}>
+				<mesh>
+					<cylinderGeometry args={[0.035, 0.035, 1.15, 12]} />
+					<meshStandardMaterial color="#bfc5cc" metalness={1} roughness={0.2} />
+				</mesh>
+				<mesh position={[0, 0.68, 0]}>
+					<octahedronGeometry args={[0.18, 0]} />
+					<meshStandardMaterial
+						color="#ffd5b8"
+						emissive="#ff7138"
+						emissiveIntensity={4}
+						toneMapped={false}
+					/>
+				</mesh>
+			</group>
+			<RequestTrace active={tracing} />
+		</group>
+	)
+}
+
+function Desk({ position, cyan = false }: { position: [number, number, number]; cyan?: boolean }) {
+	return (
+		<group position={position}>
+			<RoundedBox args={[1.15, 0.12, 0.58]} position={[0, 0.62, 0]} radius={0.05} smoothness={3}>
+				<meshStandardMaterial color="#343a43" metalness={0.55} roughness={0.32} />
+			</RoundedBox>
+			{[-0.42, 0.42].map((x) => (
+				<mesh key={x} position={[x, 0.31, 0]}>
+					<boxGeometry args={[0.07, 0.62, 0.07]} />
+					<meshStandardMaterial color="#929aa5" metalness={0.85} roughness={0.24} />
+				</mesh>
+			))}
+			<RoundedBox args={[0.72, 0.48, 0.055]} position={[0, 0.98, -0.08]} radius={0.035} smoothness={3}>
+				<meshStandardMaterial
+					color="#11151a"
+					emissive={cyan ? '#67c8e8' : '#ff7138'}
+					emissiveIntensity={0.25}
+					roughness={0.18}
+				/>
+			</RoundedBox>
+			<mesh position={[0, 0.99, -0.115]}>
+				<planeGeometry args={[0.58, 0.34]} />
+				<meshBasicMaterial color={cyan ? '#67c8e8' : '#ff9b52'} toneMapped={false} />
+			</mesh>
+		</group>
+	)
+}
+
+function ServerRack({ position, count = 5 }: { position: [number, number, number]; count?: number }) {
+	return (
+		<group position={position}>
+			<RoundedBox args={[1.05, 1.55, 0.72]} radius={0.08} smoothness={3}>
+				<meshStandardMaterial color="#252b33" metalness={0.78} roughness={0.28} />
+			</RoundedBox>
+			{Array.from({ length: count }, (_, index) => (
+				<group key={index} position={[0, 0.52 - index * 0.24, 0.37]}>
+					<RoundedBox args={[0.82, 0.16, 0.08]} radius={0.025} smoothness={2}>
+						<meshStandardMaterial color="#11151a" metalness={0.7} roughness={0.22} />
+					</RoundedBox>
+					{[-0.26, -0.16, -0.06].map((x) => (
+						<mesh key={x} position={[x, 0, 0.045]}>
+							<circleGeometry args={[0.018, 10]} />
+							<meshBasicMaterial color={index % 2 ? '#67c8e8' : '#ff7138'} toneMapped={false} />
+						</mesh>
+					))}
+				</group>
+			))}
+		</group>
+	)
+}
+
+function DatabaseCluster({ position }: { position: [number, number, number] }) {
+	return (
+		<group position={position}>
+			{[-0.4, 0, 0.4].map((x) => (
+				<group key={x} position={[x, 0, 0]}>
+					{[0.18, 0.48, 0.78].map((y) => (
+						<mesh key={y} position={[0, y, 0]}>
+							<cylinderGeometry args={[0.28, 0.28, 0.16, 24]} />
+							<meshPhysicalMaterial color="#687180" metalness={0.62} roughness={0.22} clearcoat={0.5} />
+						</mesh>
+					))}
+					<mesh position={[0, 0.95, 0]}>
+						<torusGeometry args={[0.31, 0.018, 8, 32]} />
+						<meshBasicMaterial color="#67c8e8" toneMapped={false} />
+					</mesh>
+				</group>
+			))}
+		</group>
+	)
+}
+
+interface Props {
+	open: boolean
+	onClose: () => void
+}
+
+export default function ImmersiveBuilding({ open, onClose }: Props) {
+	const [floor, setFloor] = useState(0)
+	const [zoom, setZoom] = useState(1)
+	const [tracing, setTracing] = useState(false)
+	const closeButton = useRef<HTMLButtonElement>(null)
+	const wheelLock = useRef(false)
+	const changeFloor = (direction: number) => setFloor((value) => Math.max(0, Math.min(floors.length - 1, value + direction)))
+
+	useEffect(() => {
+		if (!open) return
+		const previous = document.body.style.overflow
+		document.body.style.overflow = 'hidden'
+		closeButton.current?.focus()
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === 'Escape') onClose()
+			if (event.key === 'ArrowDown') setFloor((value) => Math.min(floors.length - 1, value + 1))
+			if (event.key === 'ArrowUp') setFloor((value) => Math.max(0, value - 1))
+		}
+		window.addEventListener('keydown', onKey)
+		return () => {
+			document.body.style.overflow = previous
+			window.removeEventListener('keydown', onKey)
+		}
+	}, [open, onClose])
+
+	const onWheel = (event: React.WheelEvent) => {
+		if (wheelLock.current || Math.abs(event.deltaY) < 12) return
+		wheelLock.current = true
+		changeFloor(event.deltaY > 0 ? 1 : -1)
+		window.setTimeout(() => { wheelLock.current = false }, 650)
+	}
+
+	if (!open) return null
+	const content = floors[floor]
+
+	return (
+		<div
+			className="immersive-building"
+			role="dialog"
+			aria-modal="true"
+			aria-label="Explore Nilesh Patil's architecture building"
+			onWheel={onWheel}
+		>
+			<div className="immersive-viewport">
+				<Canvas
+					dpr={[1, 1.75]}
+					gl={{ antialias: true, alpha: false, powerPreference: 'high-performance' }}
+					camera={{ position: [7.5, 11.5, 13.5], fov: 31, near: 0.1, far: 100 }}
+				>
+					<color attach="background" args={["#090a0d"]} />
+					<fog attach="fog" args={["#090a0d", 14, 30]} />
+					<ambientLight intensity={0.42} />
+					<directionalLight position={[5, 12, 8]} intensity={2.1} />
+					<pointLight position={[-3, 1, 4]} intensity={18} distance={12} decay={2} color="#ff7139" />
+					<Environment resolution={64} frames={1}>
+						<Lightformer intensity={3} position={[5, 8, 5]} scale={[10, 3, 1]} />
+						<Lightformer intensity={2} position={[-6, 2, 2]} scale={[8, 2, 1]} color="#dfe6ee" />
+					</Environment>
+					<Building floor={floor} tracing={tracing} />
+					<CameraJourney floor={floor} tracing={tracing} zoom={zoom} />
+					<OrbitControls
+						enablePan={false}
+						enableZoom={false}
+						minPolarAngle={Math.PI * 0.25}
+						maxPolarAngle={Math.PI * 0.62}
+					/>
+				</Canvas>
+			</div>
+
+			<header className="immersive-topbar">
+				<div>
+					<p className="font-mono text-[0.7rem] uppercase tracking-[0.18em] text-text-2">
+						Architecture walkthrough
+					</p>
+					<p className="mt-1 font-display font-semibold">Nilesh Patil / Engineering systems</p>
+				</div>
+				<button
+					ref={closeButton}
+					type="button"
+					onClick={onClose}
+					className="immersive-icon-button"
+					aria-label="Close immersive experience"
+				>
+					<X aria-hidden size={20} />
+				</button>
+			</header>
+
+			<nav className="immersive-floors" aria-label="Building floors">
+				{floors.map((item, index) => (
+					<button
+						key={item.id}
+						type="button"
+						onClick={() => setFloor(index)}
+						className={index === floor ? 'active' : ''}
+						aria-current={index === floor ? 'step' : undefined}
+					>
+						<span>{String(index + 1).padStart(2, '0')}</span>
+						{item.short}
+					</button>
+				))}
+			</nav>
+
+			<aside className="immersive-info" aria-live="polite">
+				<p className="font-mono text-[0.68rem] uppercase tracking-[0.16em] text-accent">
+					{content.kicker}
+				</p>
+				<h2>{content.title}</h2>
+				<p>{content.body}</p>
+				{floor === 0 && (
+					<div className="immersive-links">
+						<a
+							href={socialLinks.linkedin.href}
+							target="_blank"
+							rel="noopener noreferrer"
+						>
+							LinkedIn <ArrowUpRight aria-hidden size={15} />
+						</a>
+						<a
+							href={socialLinks.github.href}
+							target="_blank"
+							rel="noopener noreferrer"
+						>
+							GitHub <ArrowUpRight aria-hidden size={15} />
+						</a>
+						<a href={`mailto:${profile.email}`}>
+							Email <ArrowUpRight aria-hidden size={15} />
+						</a>
+						<a
+							href="/resume/Nilesh-Patil-Resume.pdf"
+							target="_blank"
+							rel="noopener"
+						>
+							Resume <ArrowUpRight aria-hidden size={15} />
+						</a>
+					</div>
+				)}
+				{floor === 2 && (
+					<Link
+						className="immersive-project-link"
+						href="/experience/"
+					>
+						View experience <ArrowUpRight aria-hidden size={16} />
+					</Link>
+				)}
+				{floor === 3 && (
+					<Link
+						className="immersive-project-link"
+						href="/projects/"
+					>
+						Explore projects <ArrowUpRight aria-hidden size={16} />
+					</Link>
+				)}
+			</aside>
+
+			<div className="immersive-controls">
+				<button
+					type="button"
+					onClick={() => setTracing((value) => !value)}
+					className={tracing ? 'active' : ''}
+				>
+					<Route aria-hidden size={17} />
+					Trace a request
+				</button>
+				<button
+					type="button"
+					onClick={() => setZoom((value) => Math.max(0.72, value - 0.08))}
+					aria-label="Zoom in"
+				>
+					<Box aria-hidden size={17} />+
+				</button>
+				<button
+					type="button"
+					onClick={() => setZoom((value) => Math.min(1.28, value + 0.08))}
+					aria-label="Zoom out"
+				>
+					−
+				</button>
+				<button
+					type="button"
+					onClick={() => {
+						setFloor(0)
+						setZoom(1)
+						setTracing(false)
+					}}
+				>
+					<RotateCcw aria-hidden size={17} />
+					Reset
+				</button>
+			</div>
+
+			<div className="immersive-scroll">
+				<button
+					type="button"
+					onClick={() => changeFloor(-1)}
+					disabled={floor === 0}
+					aria-label="Previous floor"
+				>
+					↑
+				</button>
+				<span>
+					{String(floor + 1).padStart(2, '0')} / {String(floors.length).padStart(2, '0')}
+				</span>
+				<button
+					type="button"
+					onClick={() => changeFloor(1)}
+					disabled={floor === floors.length - 1}
+					aria-label="Next floor"
+				>
+					↓
+				</button>
+			</div>
+		</div>
+	)
+}

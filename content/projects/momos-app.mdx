@@ -1,0 +1,127 @@
+---
+title: MomosApp
+slug: momos-app
+order: 24
+tagline: Food ordering for customers, order handling for the shop
+summary: A React Native ordering app for a momo shop. Customers browse, order and follow progress, while staff manage incoming orders from the same codebase.
+metaDescription: MomosApp is a React Native and TypeScript food ordering app with separate customer and admin experiences and persistent local state. Built by Nilesh Patil.
+categories:
+- Mobile
+- Open Source
+industry: Food and beverage
+role: Sole developer
+period: August 2026
+startedAt: 2026-08-01
+contribution: Navigation, state, screens and local persistence.
+capabilities:
+- Customer and admin experiences in one app
+- Cart and orders that survive a restart
+- Order status tracking
+- Typed with TypeScript throughout
+technologies:
+- React Native
+- TypeScript
+cover: /images/projects/momos.webp
+coverAlt: Abstract stacked bamboo steamer rings on a pale background
+accent: '#9A8B5C'
+sourceUrl: https://github.com/Cyber-Hash-pro/MomosApp
+relatedArticles:
+- tenant-isolation-rbac-nestjs
+architecture:
+  nodes:
+  - id: customer
+    layer: interface
+    label: Customer tabs
+    detail: Browse
+    cart: null
+    checkout and orders: null
+  - id: admin
+    layer: interface
+    label: Admin tabs
+    detail: Dashboard and order handling
+  - id: auth
+    layer: services
+    label: Auth context
+    detail: Session and role
+  - id: cart
+    layer: services
+    label: Cart context
+    detail: Items
+    totals and delivery fee: null
+  - id: orders
+    layer: services
+    label: Order context
+    detail: Placement and status
+  - id: storage
+    layer: data
+    label: AsyncStorage
+    detail: On-device persistence
+  edges:
+  - from: customer
+    to: auth
+    via: Reads session
+  - from: customer
+    to: cart
+    via: Updates items
+  - from: customer
+    to: orders
+    via: Places orders
+  - from: admin
+    to: auth
+    via: Reads session
+  - from: admin
+    to: orders
+    via: Updates status
+  - from: auth
+    to: storage
+    via: Saves session
+  - from: cart
+    to: storage
+    via: Saves cart
+  - from: orders
+    to: storage
+    via: Saves orders
+featured: false
+projectType: experiment
+---
+## The problem
+
+A small food shop needs two views of the same order. The customer wants to know when it will be ready. The person in the kitchen wants to know what to make next.
+
+## My contribution
+
+I built the app independently in React Native and TypeScript, including navigation, state management and every screen.
+
+## Architecture
+
+This is a client-side prototype. State lives in three React contexts, and each one saves to on-device storage. There is no server yet, so orders stay on the device where they were placed.
+
+<Architecture />
+
+## Engineering challenges
+
+### Two apps in one
+
+The role chosen at sign-in decides which navigator loads. Customers and staff get separate tab bars and screens, and share the same order data.
+
+### Surviving a restart
+
+Session, cart and orders are saved whenever they change and restored on launch. Orders in progress resume from their saved status.
+
+## Technical decisions
+
+**Context over a state library.** There are three small, separate areas of state. React’s own tools cover them.
+
+**Totals are derived.** Item count, subtotal and delivery fee are calculated from the cart and never stored, so they cannot disagree with it.
+
+**Simulated progress.** Orders advance on a timer, which makes the full flow possible to demonstrate without a kitchen or a backend.
+
+## What it delivers
+
+- Browsing, cart, checkout and order history
+- An admin dashboard with order details and status updates
+- Persistent state across restarts
+
+## What I would change next
+
+The next step is a server. That would replace simulated status with real updates, connect customers to the shop across devices, and move role checks off the client.

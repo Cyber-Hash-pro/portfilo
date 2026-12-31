@@ -1,0 +1,46 @@
+:root {
+  --bg: #090a0d;
+  --bg-2: #101216;
+  --surface: #16191e;
+  --text: #f5f5f2;
+  --text-2: #a3a7af;
+  --text-3: #9096a1;
+  --accent: #ff7139;
+  --accent-2: #ffac72;
+  --on-accent: #160702;
+  --line: #282c33;
+  --line-strong: #434953;
+  --shadow: 0 24px 60px -24px rgb(0 0 0 / 0.7);
+  color-scheme: dark;
+
+  --page-max: 82.5rem;
+  --gutter: clamp(1.25rem, 5vw, 5rem);
+  --section: clamp(4rem, 9vw, 8.5rem);
+  --header: 4.25rem;
+  --radius: 6px;
+
+  --fs-hero: clamp(2.6rem, 1.35rem + 4.15vw, 5.35rem);
+  --fs-page: clamp(2.3rem, 1.4rem + 3.4vw, 4.75rem);
+  --fs-section: clamp(1.95rem, 1.3rem + 2.5vw, 3.75rem);
+  --fs-title: clamp(1.45rem, 1.15rem + 1.2vw, 2.35rem);
+  --fs-heading: clamp(1.25rem, 1.15rem + 0.4vw, 1.55rem);
+  --fs-lead: clamp(1.1rem, 1.02rem + 0.35vw, 1.3rem);
+
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+[data-theme='light'] {
+  --bg: #f8f8f5;
+  --bg-2: #f0f0ec;
+  --surface: #ffffff;
+  --text: #141518;
+  --text-2: #555b64;
+  --text-3: #5f656e;
+  --accent: #b83d12;
+  --accent-2: #8f2e0c;
+  --on-accent: #ffffff;
+  --line: #dedfda;
+  --line-strong: #b5b7b0;
+  --shadow: 0 24px 60px -28px rgb(20 21 24 / 0.28);
+  color-scheme: light;
+}

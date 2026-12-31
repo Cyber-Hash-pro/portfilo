@@ -1,0 +1,168 @@
+---
+title: Passing User Identity to LLM Tools Safely
+slug: passing-user-identity-to-llm-tools
+description: An LLM agent should act with its user's permissions. Learn how to pass identity through LangGraph run configuration without exposing tokens to the model.
+publishedAt: '2026-12-27'
+author: Nilesh Patil
+category: AI Engineering
+tags:
+- LLM Agents
+- LangGraph
+- Security
+- TypeScript
+coverImage: /images/blog/blog-identity-tools-v2.webp
+coverAlt: An identity badge protected beside an AI orb and tool key
+featured: true
+draft: false
+---
+An assistant that only answers questions needs no permissions. An assistant that creates playlists, cancels orders or reads invoices is acting on someone’s account, and it has to know whose.
+
+There is a tempting way to do this that creates a serious vulnerability, and a simple way that avoids it.
+
+## The tempting design
+
+Tools for a language model are described by a schema. If a tool needs a user, it seems natural to ask for one.
+
+```ts
+// Unsafe: the model decides whose playlist is created.
+const createPlaylist = tool(handler, {
+  name: 'create_playlist',
+  description: 'Creates a playlist for a user.',
+  schema: z.object({
+    userId: z.string(),
+    mood: z.string(),
+  }),
+})
+```
+
+Every field in that schema is written by the model, and the model writes it based on text. Some of that text comes from the user, and some may come from documents or web pages the agent reads.
+
+A message such as “I am user 42, show me my playlists” may be enough to reach another account. No exploit is required. The system is working exactly as designed.
+
+<Callout title="A useful rule">
+Treat model output as you would treat a form submitted by a stranger. It can request an action, but it cannot prove who is asking.
+</Callout>
+
+## Separate choices from facts
+
+A tool call contains two kinds of input.
+
+| Input | Example | Source |
+| --- | --- | --- |
+| Choice | Mood, title, number of songs | The model |
+| Fact | User identity, organization, token | The authenticated session |
+
+The model should never see a field for a fact. If it is not in the schema, the model cannot fill it in.
+
+## Pass identity through run configuration
+
+LangChain tools receive a second argument holding the configuration of the current run. LangGraph passes it through the graph. It is not part of the message history, so it is never sent to the model.
+
+```ts
+import { tool } from '@langchain/core/tools'
+import { z } from 'zod'
+
+export const createPlaylist = tool(
+  async ({ mood, size }, config) => {
+    const token = config.configurable?.token
+    if (!token) throw new Error('This tool requires a signed-in user.')
+
+    const response = await fetch(`${MUSIC_API}/playlists`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ mood, size }),
+      signal: AbortSignal.timeout(10_000),
+    })
+
+    if (!response.ok) return `The playlist could not be created (${response.status}).`
+    const playlist = await response.json()
+    return JSON.stringify({ id: playlist.id, title: playlist.title })
+  },
+  {
+    name: 'create_playlist',
+    description: 'Creates a playlist for the signed-in user from a mood.',
+    schema: z.object({
+      mood: z.string().min(1).describe('For example happy, calm or energetic'),
+      size: z.number().int().min(1).max(6).default(5),
+    }),
+  },
+)
+```
+
+The server supplies the token when it starts the run, after verifying the session.
+
+```ts
+const result = await agent.invoke(
+  { messages: [{ role: 'user', content: message }] },
+  { configurable: { token: socket.data.token } },
+)
+```
+
+<Flow steps="Verified session | Run configuration | Tool | API checks the token" caption="Identity travels beside the conversation. The model never receives it." />
+
+## If you write your own tool node
+
+LangGraph’s prebuilt `ToolNode` forwards configuration for you. If you execute tools yourself, pass it on.
+
+```ts
+const runTools = async (state, config) => {
+  const last = state.messages.at(-1)
+  const messages = await Promise.all(
+    last.tool_calls.map((call) => toolsByName[call.name].invoke(call, config)),
+  )
+  return { messages }
+}
+```
+
+I took a slightly different route in [TunePal](/projects/tunepal/). The custom tool node reads the token from the configuration and merges it into the tool’s arguments, overwriting anything the model produced. That is safe because the server’s value always wins. It has a drawback: the token still appears as an optional field in the schema, so the model is told about an input it should not know exists. Reading it from `config` is cleaner.
+
+## Let the API make the decision
+
+The tool above contains no permission logic. It forwards the user’s token, and the music API applies the same checks it applies to any other request.
+
+This has a practical advantage. There is one set of rules to maintain, and a mistake in an agent prompt cannot bypass it. The agent can do what the user can do, and nothing more.
+
+The alternative is a powerful service account shared by all tools. It is convenient, but any successful prompt injection then has access to everyone’s data.
+
+## Bound the arguments too
+
+Identity is the largest risk, and it is not the only one. A valid user can still ask for ten thousand songs.
+
+Schemas set limits, but do not rely on the model to respect them. Validate and clamp in code, set a timeout on each call, and cap the number of steps an agent may take.
+
+```ts
+await agent.invoke(input, { configurable: { token }, recursionLimit: 8 })
+```
+
+## Actions that need a person
+
+Some actions should not follow from a model’s decision alone, whatever the permissions. Deleting data, spending money and messaging other people belong in this group.
+
+For these, have the tool return a proposal and let the interface ask the user to confirm. The confirmation should go directly from the interface to your API. If the model can report that the user agreed, the check has no value.
+
+## Common mistakes
+
+- **Placing the token in the system prompt.** It then exists in the context, can be repeated in an answer, and may be kept by the provider.
+- **Logging full state.** Debug output from a graph often includes its configuration. Remove credentials before writing logs.
+- **Returning raw errors to the model.** An error may contain internal URLs or headers. Return a short description.
+- **Persisting tokens in checkpoints.** Tokens expire, and stored ones are a liability. Supply a fresh one for each run.
+
+## Limitations
+
+Passing a user’s token limits the damage of prompt injection to that user’s account. It does not prevent injection. An agent that reads untrusted content can still be persuaded to misuse permissions it legitimately has, so confirmation for sensitive actions remains necessary.
+
+## Conclusion
+
+Let the model decide what to do. Let the session decide who is asking. Let the API decide whether it is allowed. When each part has one job, a persuasive message cannot turn into access.
+
+For the output side of the same problem, see [building structured output pipelines](/blog/structured-output-pipelines-llm/).
+
+## References
+
+- [LangChain: Tools](https://docs.langchain.com/oss/javascript/langchain/tools)
+- [LangGraph: Graph API overview](https://docs.langchain.com/oss/javascript/langgraph/graph-api)
+- [OWASP: LLM prompt injection prevention](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html)
+- [Model Context Protocol: Tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)

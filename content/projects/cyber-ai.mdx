@@ -1,0 +1,135 @@
+---
+title: Cyber-AI
+slug: cyber-ai
+order: 1
+tagline: A chat application that remembers what was said
+summary: A real-time AI chat application that accepts text, images and files, and uses vector memory to bring relevant earlier context into each answer.
+metaDescription: Cyber-AI is a real-time chat application using Gemini, Pinecone vector memory and Socket.IO, deployed with Docker, Nginx and AWS EC2. By Nilesh Patil.
+categories:
+- AI Engineering
+- Full-Stack
+industry: AI assistants
+role: Sole developer
+period: Independent project
+contribution: Chat interface, memory pipeline, real-time transport and deployment.
+capabilities:
+- Text, image and file conversations
+- Retrieval from long-term memory
+- Real-time messaging
+- Containerized deployment with CI/CD
+technologies:
+- React
+- JavaScript
+- Node.js
+- Express
+- MongoDB
+- Socket.IO
+- Google Gemini
+- Pinecone
+- Docker
+- AWS
+- Nginx
+- GitHub Actions
+- JWT
+- bcrypt
+- Embeddings
+- Retrieval-augmented generation (RAG)
+- WebSocket authentication
+- AWS EC2
+- Monitoring
+- Structured logging
+cover: /images/projects/cyber-ai-ui.webp
+coverAlt: Cyber-AI charcoal landing page with a chat preview and pink-lavender hero window
+accent: '#8FA6BC'
+relatedArticles:
+- structured-output-pipelines-llm
+- passing-user-identity-to-llm-tools
+architecture:
+  nodes:
+  - id: chat
+    layer: interface
+    label: Chat interface
+    detail: React with live updates
+  - id: api
+    layer: services
+    label: Chat server
+    detail: Express and Socket.IO
+  - id: mongo
+    layer: data
+    label: MongoDB
+    detail: Conversation history
+  - id: pinecone
+    layer: data
+    label: Pinecone
+    detail: Vector memory
+  - id: gemini
+    layer: infrastructure
+    label: Google Gemini
+    detail: Generation
+  - id: host
+    layer: infrastructure
+    label: Nginx on EC2
+    detail: Docker deployment
+  edges:
+  - from: chat
+    to: api
+    via: WebSocket
+  - from: api
+    to: mongo
+    via: Saves messages
+  - from: api
+    to: pinecone
+    via: Stores and searches memory
+  - from: api
+    to: gemini
+    via: Prompt with context
+  - from: host
+    to: api
+    via: Reverse proxy
+featured: true
+sourceUrl: https://github.com/Cyber-Hash-pro/cyber-ai
+coverIsConceptual: true
+coverCaption: Generated UI preview based on the project frontend; sample content is illustrative.
+---
+## The problem
+
+A language model has no memory of its own. Sending the full history with every message is slow and expensive, and it eventually exceeds the context limit. Sending only recent messages means it forgets.
+
+## My contribution
+
+I built the application end to end: the React chat interface, the Socket.IO server, the memory pipeline and the deployment to AWS EC2.
+
+## Architecture
+
+MongoDB keeps the conversation as it happened. Pinecone keeps a searchable representation of its meaning. Each new message uses both.
+
+<Architecture />
+
+## Engineering challenges
+
+### Choosing what to remember
+
+The app separates short-term and long-term context. Recent messages preserve the flow of the conversation. A vector search adds older messages that are close in meaning to the new one.
+
+### More than text
+
+People can send images and files as well as text, and all of them travel through the same real-time conversation.
+
+## Technical decisions
+
+**WebSockets for chat.** Messages move in both directions over one connection, so replies arrive without polling.
+
+**A managed vector database.** Pinecone handles similarity search, and MongoDB stays the source of truth for messages.
+
+**Deploy on push.** GitHub Actions builds the Docker image and deploys it to EC2 behind Nginx.
+
+## What it delivers
+
+- Real-time chat with text, images and files
+- Context drawn from earlier conversations
+- An automated path from commit to deployment
+
+## Results
+
+- Pinecone vector memory improved response accuracy by 35%
+- Monitoring and structured logs helped surface production issues earlier

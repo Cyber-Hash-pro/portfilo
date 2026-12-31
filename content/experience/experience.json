@@ -1,0 +1,137 @@
+[
+  {
+    "id": "creuto",
+    "company": "Creuto Cloud Private Limited",
+    "companyUrl": "https://creuto.com",
+    "logo": "/images/companies/creuto.png",
+    "role": "Software Development Engineer",
+    "employmentType": "Part-time",
+    "location": "",
+    "start": "2026",
+    "end": null,
+    "summary": "Full-stack and backend engineering across 7+ live platforms, including Edverise, Make My Look, MandiDeals, Divik, Upfynd, Skribe, Brabima and Creuto Sales CRM.",
+    "achievements": [
+      "Built commerce features for MandiDeals and Divik, covering catalog, categories, data modeling, checkout, customer orders, payments and delivery-related functionality.",
+      "Contributed to Edverise badges, authentication, company profiles, analytics, lead attribution and public discovery experiences.",
+      "Developed product-management tools, search improvements and AI integrations for Upfynd.",
+      "Worked on booking, coupon, notification and payment features across Make My Look and Brabima.",
+      "Contributed publishing and workplace integrations for Skribe, plus astrology and Panchang features for Divik.",
+      "Supported testing, production debugging and release delivery across the Creuto product portfolio."
+    ],
+    "technologies": [
+      "TypeScript",
+      "Node.js",
+      "NestJS",
+      "FeathersJS",
+      "React",
+      "Next.js",
+      "MongoDB",
+      "ClickHouse",
+      "Redis",
+      "RabbitMQ",
+      "BullMQ",
+      "Typesense",
+      "MCP",
+      "Razorpay",
+      "Docker",
+      "AWS",
+      "GitHub Actions"
+    ],
+    "projects": [
+      "edverise",
+      "make-my-look",
+      "mandideals",
+      "upfynd",
+      "skribe",
+      "divik",
+      "brabima",
+      "creuto-sales-crm"
+    ]
+  },
+  {
+    "id": "creuto-internship",
+    "company": "Creuto Cloud Private Limited",
+    "companyUrl": "https://creuto.com",
+    "logo": "/images/companies/creuto.png",
+    "role": "Software Development Engineer Intern",
+    "employmentType": "Internship",
+    "location": "",
+    "start": "2026-02",
+    "end": "2026-05",
+    "summary": "Built the initial tracking service and automated notification campaigns during the Creuto Cloud internship.",
+    "achievements": [
+      "Built tracking and analytics features, event histories and reporting improvements.",
+      "Contributed automated customer notification campaigns, delivery tracking and production testing."
+    ],
+    "technologies": [
+      "NestJS",
+      "TypeScript",
+      "ClickHouse",
+      "BullMQ",
+      "Redis",
+      "Firebase Cloud Messaging"
+    ],
+    "projects": [
+      "edverise"
+    ]
+  },
+  {
+    "id": "lavange",
+    "company": "Lavange",
+    "companyUrl": "https://www.lavange.in/",
+    "role": "Development Intern",
+    "employmentType": "Internship",
+    "location": "",
+    "start": "2026-01",
+    "end": "2026-02",
+    "summary": "A two-month internship at Lavange before my Creuto Cloud role.",
+    "achievements": [
+      "Completed an internship from January to February 2026."
+    ],
+    "technologies": [],
+    "projects": [],
+    "logo": "/images/companies/lavange.svg"
+  },
+  {
+    "id": "independent",
+    "company": "Independent projects",
+    "companyUrl": "https://github.com/Cyber-Hash-pro",
+    "role": "Full-Stack & AI Developer",
+    "employmentType": "Self-directed",
+    "location": "Jalgaon, Maharashtra",
+    "start": "2023",
+    "end": null,
+    "summary": "I design and build complete applications on my own, from data model to deployment. Recent work centers on microservices, real-time features and AI agents.",
+    "achievements": [
+      "Built TunePal, a music platform with four backend services, two React apps and a LangGraph agent.",
+      "Built Mino, a seven-service marketplace with an AI shopping assistant and live order tracking.",
+      "Built Cyber-AI, a chat application with vector memory, containerized and deployed on AWS EC2.",
+      "Built a product data tool with NestJS, Next.js and PostgreSQL, with tests running in CI."
+    ],
+    "technologies": [
+      "React",
+      "Next.js",
+      "React Native",
+      "Node.js",
+      "Express",
+      "MongoDB",
+      "PostgreSQL",
+      "RabbitMQ",
+      "Socket.IO",
+      "LangGraph",
+      "Google Gemini",
+      "Pinecone",
+      "Docker"
+    ],
+    "projects": [
+      "cyber-ai",
+      "tunepal",
+      "mino",
+      "product-data-explorer",
+      "discord-bot",
+      "linux-os",
+      "cynthia-ugwu",
+      "momos-app"
+    ]
+  }
+]
