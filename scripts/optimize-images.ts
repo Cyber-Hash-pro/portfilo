@@ -22,8 +22,8 @@ for (const folder of fs.readdirSync(source)) {
     const output = path.join(target, folder, path.parse(file).name)
     for (const [suffix, width] of [['', 1536], ['-1024', 1024], ['-640', 640]] as const) {
       const image = sharp(input).resize({ width, withoutEnlargement: true })
-      await image.clone().webp({ quality: 80 }).toFile(`${output}${suffix}.webp`)
-      await image.clone().avif({ quality: 55 }).toFile(`${output}${suffix}.avif`)
+      await image.clone().webp({ quality: 80, effort: 6 }).toFile(`${output}${suffix}.webp`)
+      await image.clone().avif({ quality: 60, effort: 6 }).toFile(`${output}${suffix}.avif`)
     }
     console.log(`${folder}/${file}`)
   }

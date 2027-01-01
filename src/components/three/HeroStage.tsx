@@ -4,6 +4,7 @@ import { Component, useEffect, useState, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
 import clsx from 'clsx'
 import { Building2, Layers, Maximize2 } from 'lucide-react'
+import { Artwork } from '@/components/ui/Artwork'
 import type { Project } from '@/types/content'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { canRenderScene } from './capability'
@@ -73,17 +74,15 @@ export function HeroStage({ projects }: { projects: Project[] }) {
 		<div className="relative mx-auto w-full max-w-[25rem] sm:max-w-[30rem] lg:max-w-none">
 			<div className="relative aspect-square">
 				<div aria-hidden className="absolute inset-[8%] rounded-full bg-[radial-gradient(closest-side,color-mix(in_srgb,var(--accent)_20%,transparent),transparent)]" />
-				<picture>
-					<source srcSet="/images/artwork/sculpture.avif" type="image/avif" />
-					<img
-						src="/images/artwork/sculpture.webp"
-						alt=""
-						width={1100}
-						height={1100}
-						fetchPriority="high"
-						className={clsx('absolute inset-0 size-full transition-opacity duration-500', effectiveStatus === 'live' && 'opacity-0')}
-					/>
-				</picture>
+				<Artwork
+					src="/images/artwork/sculpture.webp"
+					alt=""
+					width={1100}
+					height={1100}
+					priority
+					sizes="(min-width: 1024px) 520px, (min-width: 640px) 480px, 92vw"
+					className={clsx('absolute inset-0 size-full transition-opacity duration-500', effectiveStatus === 'live' && 'opacity-0')}
+				/>
 
 				{isDesktop && effectiveStatus !== 'poster' && stageMode === 'city' && (
 					<div className={clsx('absolute inset-0 transition-opacity duration-500', effectiveStatus === 'live' ? 'opacity-100' : 'opacity-0')}>

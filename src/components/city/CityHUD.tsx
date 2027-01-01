@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { ArrowLeft, ArrowUpRight, Cable, Layers, RotateCcw, X } from 'lucide-react'
 import { profile, resume } from '@content/profile/profile'
 import { socialLinks } from '@content/profile/social-links'
+import { Artwork } from '@/components/ui/Artwork'
 import type { Project } from '@/types/content'
 import {
   BACKEND_SERVICES,
@@ -291,11 +292,13 @@ export function CityHUD({
             {selectedProject ? (
               <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
                 {selectedProject.cover && (
-                  <img
-                    src={selectedProject.cover}
-                    alt={selectedProject.coverAlt}
-                    className="h-32 w-full rounded-lg border border-white/10 object-cover"
-                  />
+                  <div className="h-32 w-full overflow-hidden rounded-lg border border-white/10">
+                    <Artwork
+                      src={selectedProject.cover}
+                      alt={selectedProject.coverAlt}
+                      sizes="360px"
+                    />
+                  </div>
                 )}
                 <div>
                   <h3 className="font-display text-base font-semibold text-white">{selectedProject.title}</h3>

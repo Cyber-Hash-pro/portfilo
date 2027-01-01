@@ -1,5 +1,6 @@
 import { Download, ExternalLink } from 'lucide-react'
 import { profile, resume } from '@content/profile/profile'
+import { Artwork } from '@/components/ui/Artwork'
 import { ButtonLink } from '@/components/ui/Button'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { pageMetadata } from '@/lib/metadata'
@@ -24,8 +25,15 @@ export default function ResumePage() {
       </PageHeader>
       <div className="shell pb-section">
         <a href={resume.file} target="_blank" rel="noopener" className="mx-auto block max-w-[56rem] overflow-hidden rounded-base border border-line-strong bg-white" aria-label="Open the resume PDF">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/images/resume/preview.webp" alt={`Preview of ${profile.name}’s resume. The PDF contains selectable text.`} width={1187} height={1536} className="h-auto w-full" />
+          <Artwork
+            src="/images/resume/preview.webp"
+            alt={`Preview of ${profile.name}’s resume. The PDF contains selectable text.`}
+            width={1187}
+            height={1536}
+            priority
+            sizes="(min-width: 1024px) 896px, 92vw"
+            className="h-auto w-full"
+          />
         </a>
       </div>
     </>
